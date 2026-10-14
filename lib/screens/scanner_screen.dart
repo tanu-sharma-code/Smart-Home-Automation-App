@@ -28,6 +28,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
   StreamSubscription<dynamic>? classicSubscription;
 
   bool isScanning = false;
+  final Set<String> pairingDevices = {};
 
   @override
   void initState() {
@@ -64,9 +65,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
         setState(() {});
       },
-      onError: (error) {
-        addLog('BLE results error: $error');
-      },
+      onError: (error) => addLog('BLE results error: $error'),
     );
 
     scanningSubscription =
@@ -74,10 +73,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
       if (!mounted) return;
 
       setState(() => isScanning = scanning);
-
-      addLog(
-        scanning ? 'BLE scan running' : 'BLE scan stopped',
-      );
     });
 
     classicSubscription =
@@ -85,37 +80,64 @@ class _ScannerScreenState extends State<ScannerScreen> {
       (event) {
         if (!mounted || event is! Map) return;
 
-        if (event['status'] == 'finished') {
+        final device = Map<String, dynamic>.from(event);
+        final status = device['status']?.toString();
+        final id = device['id']?.toString() ?? '';
+
+        if (status == 'finished') {
           addLog('Classic scan finished');
           return;
         }
 
-        final device = Map<String, dynamic>.from(event);
-
         final index = classicDevices.indexWhere(
-          (item) => item['id'] == device['id'],
+          (item) => item['id']?.toString() == id,
         );
+
+        if (['paired', 'pairing', 'not_paired'].contains(status)) {
+          if (index != -1) {
+            classicDevices[index]['bondState'] = status;
+          } else if (id.isNotEmpty) {
+            classicDevices.add({
+              ...device,
+              'bondState': status,
+            });
+          }
+
+          if (status == 'paired') {
+            pairingDevices.remove(id);
+            addLog('Pairing successful: ${device['name']}');
+          } else if (status == 'pairing') {
+            addLog('Pairing in progress: ${device['name']}');
+          } else {
+            pairingDevices.remove(id);
+            addLog('Device is not paired: ${device['name']}');
+          }
+
+          setState(() {});
+          return;
+        }
+
+        device['bondState'] ??= 'unknown';
 
         if (index == -1) {
           classicDevices.add(device);
-
           addLog(
             'Classic device found: '
             '${device['name'] ?? 'Unknown device'}',
           );
         } else {
-          classicDevices[index] = device;
+          classicDevices[index] = {
+            ...classicDevices[index],
+            ...device,
+          };
         }
 
         setState(() {});
       },
-      onError: (error) {
-        addLog('Classic scan error: $error');
-      },
+      onError: (error) => addLog('Classic scan error: $error'),
     );
   }
 
-  // Display logs in the app and print them in VS Code Terminal.
   void addLog(String message) {
     final time = DateTime.now().toString().substring(11, 19);
     final logMessage = '[$time] $message';
@@ -144,52 +166,38 @@ class _ScannerScreenState extends State<ScannerScreen> {
     });
 
     addLog('Scanner started');
-    addLog('Checking Bluetooth support...');
 
     try {
       final supported = await FlutterBluePlus.isSupported;
 
-      if (!supported) {
-        addLog('Bluetooth LE is not supported on this device');
-        return;
+      if (supported) {
+        final adapterState =
+            await FlutterBluePlus.adapterState.first;
+
+        addLog('Bluetooth status: $adapterState');
+
+        if (adapterState == BluetoothAdapterState.on) {
+          await FlutterBluePlus.startScan(
+            timeout: const Duration(seconds: 15),
+          );
+          addLog('BLE scan started');
+        } else {
+          addLog('Turn Bluetooth ON to scan BLE devices');
+        }
+      } else {
+        addLog('BLE is not supported on this device');
       }
-
-      // Check whether Bluetooth is switched on.
-      final adapterState =
-          await FlutterBluePlus.adapterState.first;
-
-      addLog('Bluetooth status: $adapterState');
-
-      if (adapterState != BluetoothAdapterState.on) {
-        addLog('Please turn Bluetooth ON and try again');
-        return;
-      }
-
-      addLog('Starting BLE scan...');
-
-      await FlutterBluePlus.startScan(
-        timeout: const Duration(seconds: 15),
-      );
-
-      addLog('BLE scan started successfully');
-    } catch (error, stackTrace) {
+    } catch (error) {
       addLog('BLE scan error: $error');
-      debugPrintStack(stackTrace: stackTrace);
     }
 
-    // Start Classic scanning using your existing native Android code.
     try {
-      addLog('Starting Bluetooth Classic scan...');
-
       await classicMethods.invokeMethod('startClassicScan');
-
       addLog('Classic scan request sent');
     } on PlatformException catch (error) {
-      addLog(
-        'Classic scan error: ${error.code} - ${error.message}',
-      );
-    } on MissingPluginException catch (error) {
-      addLog('Classic scanner is not configured: $error');
+      addLog('Classic scan error: ${error.code} - ${error.message}');
+    } on MissingPluginException {
+      addLog('Classic native code unavailable');
     } catch (error) {
       addLog('Classic scan error: $error');
     }
@@ -203,22 +211,16 @@ class _ScannerScreenState extends State<ScannerScreen> {
   }
 
   Future<void> stopScan() async {
-    addLog('Stopping scanner...');
+    addLog('Stopping scanner');
 
     try {
       await FlutterBluePlus.stopScan();
-      addLog('BLE scan stopped by user');
     } catch (error) {
       addLog('BLE stop error: $error');
     }
 
     try {
       await classicMethods.invokeMethod('stopClassicScan');
-      addLog('Classic scan stop requested');
-    } on PlatformException catch (error) {
-      addLog('Classic stop error: ${error.message}');
-    } on MissingPluginException {
-      addLog('Classic scanner native code is unavailable');
     } catch (error) {
       addLog('Classic stop error: $error');
     }
@@ -228,12 +230,109 @@ class _ScannerScreenState extends State<ScannerScreen> {
     }
   }
 
+  Future<void> pairClassicDevice(
+    Map<String, dynamic> device,
+  ) async {
+    final id = device['id']?.toString() ?? '';
+    final name = device['name']?.toString() ?? 'Bluetooth device';
+
+    if (id.isEmpty) {
+      showMessage('Device address is missing');
+      return;
+    }
+
+    if (pairingDevices.contains(id)) return;
+
+    setState(() => pairingDevices.add(id));
+    addLog('Requesting pairing: $name');
+
+    try {
+      final result = await classicMethods.invokeMethod<String>(
+        'pairClassicDevice',
+        {'address': id},
+      );
+
+      addLog('Pairing result for $name: $result');
+
+      if (result == 'already_paired') {
+        updateBondState(id, 'paired');
+        showMessage('$name is already paired');
+      } else if (result == 'pairing_started') {
+        updateBondState(id, 'pairing');
+        showMessage('Pairing requested for $name');
+      } else {
+        pairingDevices.remove(id);
+        showMessage('Pairing could not be started');
+      }
+    } on PlatformException catch (error) {
+      pairingDevices.remove(id);
+      addLog('Pairing error: ${error.code} - ${error.message}');
+      showMessage(error.message ?? 'Pairing failed');
+    } catch (error) {
+      pairingDevices.remove(id);
+      addLog('Pairing error: $error');
+      showMessage('Pairing failed');
+    }
+
+    if (mounted) setState(() {});
+  }
+
+  void updateBondState(String id, String state) {
+    final index = classicDevices.indexWhere(
+      (item) => item['id']?.toString() == id,
+    );
+
+    if (index != -1) {
+      classicDevices[index]['bondState'] = state;
+    }
+
+    if (state == 'paired') {
+      pairingDevices.remove(id);
+    }
+
+    if (mounted) setState(() {});
+  }
+
+  Future<void> connectClassicDevice(
+    Map<String, dynamic> device,
+  ) async {
+    final id = device['id']?.toString() ?? '';
+    final name = device['name']?.toString() ?? 'Bluetooth device';
+
+    if (id.isEmpty) {
+      showMessage('Device address is missing');
+      return;
+    }
+
+    final bondState = device['bondState']?.toString();
+
+    if (bondState != 'paired') {
+      showMessage('Pair the device first');
+      return;
+    }
+
+    addLog('Opening Android Bluetooth settings for $name');
+
+    try {
+      await classicMethods.invokeMethod('openBluetoothSettings');
+      showMessage(
+        'Select $name in Bluetooth settings to connect it',
+      );
+    } on PlatformException catch (error) {
+      addLog('Bluetooth settings error: ${error.message}');
+      showMessage(error.message ?? 'Could not open Bluetooth settings');
+    } catch (error) {
+      addLog('Connection settings error: $error');
+      showMessage('Could not open Bluetooth settings');
+    }
+  }
+
   Future<void> connectBle(BluetoothDevice device) async {
     final name = device.platformName.isNotEmpty
         ? device.platformName
         : device.remoteId.toString();
 
-    addLog('Connecting to $name...');
+    addLog('Connecting to BLE device: $name');
 
     try {
       await device.connect(
@@ -241,9 +340,11 @@ class _ScannerScreenState extends State<ScannerScreen> {
         timeout: const Duration(seconds: 15),
       );
 
-      addLog('Connected successfully: $name');
+      addLog('BLE connected: $name');
+      showMessage('BLE connected: $name');
     } catch (error) {
-      addLog('Connection failed: $error');
+      addLog('BLE connection error: $error');
+      showMessage('BLE connection failed');
     }
   }
 
@@ -318,9 +419,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
     FlutterBluePlus.stopScan();
 
-    classicMethods
-        .invokeMethod('stopClassicScan')
-        .catchError((_) {});
+    classicMethods.invokeMethod('stopClassicScan').catchError((_) {});
 
     super.dispose();
   }
@@ -377,8 +476,10 @@ class _ScannerScreenState extends State<ScannerScreen> {
                           'Signal: ${result.rssi} dBm',
                         ),
                         isThreeLine: true,
-                        trailing: const Icon(Icons.link),
-                        onTap: () => connectBle(device),
+                        trailing: ElevatedButton(
+                          onPressed: () => connectBle(device),
+                          child: const Text('Connect'),
+                        ),
                       ),
                     );
                   }),
@@ -394,32 +495,40 @@ class _ScannerScreenState extends State<ScannerScreen> {
                     ),
 
                   ...classicDevices.map((device) {
-                    final deviceName =
-                        device['name']?.toString() ?? '';
+                    final id = device['id']?.toString() ?? '';
+                    final name =
+                        device['name']?.toString() ?? 'Unknown Device';
+                    final bondState =
+                        device['bondState']?.toString() ?? 'unknown';
+
+                    final isPaired = bondState == 'paired';
+                    final isPairing =
+                        bondState == 'pairing' ||
+                        pairingDevices.contains(id);
 
                     return Card(
                       child: ListTile(
                         leading: const Icon(Icons.bluetooth_audio),
-                        title: Text(
-                          deviceName.isNotEmpty
-                              ? deviceName
-                              : 'Unknown Classic Device',
-                        ),
+                        title: Text(name),
                         subtitle: Text(
-                          device['id']?.toString() ?? '',
+                          'ID: $id\n'
+                          'Status: ${isPaired ? 'Paired' : isPairing ? 'Pairing...' : 'Not paired'}',
                         ),
-                        trailing: const Icon(Icons.link),
-                        onTap: () {
-                          addLog(
-                            'Classic device selected: '
-                            '${device['name'] ?? device['id']}',
-                          );
-
-                          showMessage(
-                            'Classic connection support requires '
-                            'native Android connection code.',
-                          );
-                        },
+                        isThreeLine: true,
+                        trailing: isPaired
+                            ? ElevatedButton(
+                                onPressed: () =>
+                                    connectClassicDevice(device),
+                                child: const Text('Connect'),
+                              )
+                            : ElevatedButton(
+                                onPressed: isPairing
+                                    ? null
+                                    : () => pairClassicDevice(device),
+                                child: Text(
+                                  isPairing ? 'Pairing...' : 'Pair',
+                                ),
+                              ),
                       ),
                     );
                   }),
