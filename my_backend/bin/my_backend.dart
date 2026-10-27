@@ -1,0 +1,881 @@
+
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:my_backend/database.dart';
+import 'package:my_backend/email_service.dart';
+import 'package:shelf/shelf.dart';
+import 'package:shelf/shelf_io.dart' as io;
+
+// ==========================================
+// OTP DATA
+// ==========================================
+
+class PendingOtp {
+  final String code;
+  final String identity;
+  final String action;
+  final DateTime expiresAt;
+
+  int failedAttempts = 0;
+
+  PendingOtp({
+    required this.code,
+    required this.identity,
+    required this.action,
+    required this.expiresAt,
+  });
+}
+
+// ==========================================
+// LOGIN SESSION DATA
+// ==========================================
+
+class LoginSession {
+  final String identity;
+  final String homeId;
+  final String role;
+  final String method;
+  final DateTime expiresAt;
+
+  LoginSession({
+    required this.identity,
+    required this.homeId,
+    required this.role,
+    required this.method,
+    required this.expiresAt,
+  });
+}
+
+void main() async {
+  final database = AppDatabase();
+  final emailService = EmailService();
+  final random = Random.secure();
+
+  final phoneOtps = <String, PendingOtp>{};
+  final emailOtps = <String, PendingOtp>{};
+  final sessions = <String, LoginSession>{};
+
+  // ==========================================
+  // HOME ID GENERATOR
+  // ==========================================
+
+  String generateHomeId() {
+    String homeId;
+
+    do {
+      homeId =
+          'HOME${random.nextInt(1000000000).toString().padLeft(9, '0')}';
+    } while (
+        database.getOwnerPhone(homeId) != null ||
+        database.emailHomeIdExists(homeId));
+
+    return homeId;
+  }
+
+  // ==========================================
+  // JSON RESPONSE
+  // ==========================================
+
+  Response jsonResponse(
+    int status,
+    Map<String, dynamic> data,
+  ) {
+    return Response(
+      status,
+      body: jsonEncode(data),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    );
+  }
+
+  // ==========================================
+  // OTP HELPERS
+  // ==========================================
+
+  String generateCode() {
+    return (100000 + random.nextInt(900000)).toString();
+  }
+
+  PendingOtp createOtp(
+    String identity,
+    String action,
+  ) {
+    return PendingOtp(
+      code: generateCode(),
+      identity: identity,
+      action: action,
+      expiresAt: DateTime.now().add(
+        const Duration(minutes: 5),
+      ),
+    );
+  }
+
+  Response? checkOtp(
+    PendingOtp? pending,
+    String enteredOtp,
+    String action,
+    void Function() clear,
+  ) {
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(enteredOtp)) {
+      return jsonResponse(400, {
+        'success': false,
+        'message': 'Enter a valid 6-digit OTP',
+      });
+    }
+
+    if (pending == null || pending.action != action) {
+      return jsonResponse(400, {
+        'success': false,
+        'message': 'Please request an OTP first',
+      });
+    }
+
+    if (!DateTime.now().isBefore(pending.expiresAt)) {
+      clear();
+
+      return jsonResponse(400, {
+        'success': false,
+        'message': 'OTP expired. Request a new OTP.',
+      });
+    }
+
+    if (pending.failedAttempts >= 5) {
+      clear();
+
+      return jsonResponse(429, {
+        'success': false,
+        'message': 'Too many attempts. Request a new OTP.',
+      });
+    }
+
+    if (pending.code != enteredOtp) {
+      pending.failedAttempts++;
+
+      if (pending.failedAttempts >= 5) {
+        clear();
+
+        return jsonResponse(429, {
+          'success': false,
+          'message': 'Too many attempts. Request a new OTP.',
+        });
+      }
+
+      return jsonResponse(400, {
+        'success': false,
+        'message': 'Incorrect OTP',
+      });
+    }
+
+    return null;
+  }
+
+  // ==========================================
+  // SECURE LOGIN TOKEN HELPERS
+  // ==========================================
+
+  String generateLoginToken() {
+    final bytes = List<int>.generate(
+      32,
+      (_) => random.nextInt(256),
+    );
+
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
+  String createLoginSession({
+    required String identity,
+    required String homeId,
+    required String role,
+    required String method,
+  }) {
+    final token = generateLoginToken();
+
+    sessions[token] = LoginSession(
+      identity: identity,
+      homeId: homeId,
+      role: role,
+      method: method,
+      expiresAt: DateTime.now().add(
+        const Duration(hours: 24),
+      ),
+    );
+
+    return token;
+  }
+
+  LoginSession? getLoginSession(Request request) {
+    final authorization = request.headers['authorization'];
+
+    if (authorization == null ||
+        !authorization.startsWith('Bearer ')) {
+      return null;
+    }
+
+    final token = authorization.substring(7).trim();
+    final session = sessions[token];
+
+    if (session == null) {
+      return null;
+    }
+
+    if (!DateTime.now().isBefore(session.expiresAt)) {
+      sessions.remove(token);
+      return null;
+    }
+
+    return session;
+  }
+
+  // ==========================================
+  // REQUEST HELPERS
+  // ==========================================
+
+  Future<Map<String, dynamic>?> readJson(
+    Request request,
+  ) async {
+    try {
+      final decoded = jsonDecode(
+        await request.readAsString(),
+      );
+
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+    } catch (_) {
+      // Invalid JSON is handled by the caller.
+    }
+
+    return null;
+  }
+
+  bool validPhone(String phone) {
+    return RegExp(r'^[0-9]{10}$').hasMatch(phone);
+  }
+
+  bool validEmail(String email) {
+    return RegExp(
+      r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+    ).hasMatch(email);
+  }
+
+  // ==========================================
+  // BACKEND ROUTES
+  // ==========================================
+
+  final handler = const Pipeline().addHandler(
+    (request) async {
+      final path = request.url.path;
+      final method = request.method;
+
+      // ======================================
+      // BACKEND STATUS
+      // ======================================
+
+      if (method == 'GET' && path.isEmpty) {
+        return Response.ok(
+          'Smart Home Backend is Running',
+        );
+      }
+
+      if (method == 'GET' && path == 'light') {
+        return Response.ok('Light is ON');
+      }
+
+      // ======================================
+      // PHONE REGISTRATION / LOGIN
+      // ======================================
+
+      if (method == 'POST' &&
+          (path == 'register' || path == 'send-otp')) {
+        final data = await readJson(request);
+
+        if (data == null) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid JSON',
+          });
+        }
+
+        final phone = data['phone'];
+
+        if (phone is! String || !validPhone(phone)) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Enter a valid 10-digit phone number',
+          });
+        }
+
+        final action =
+            path == 'register' ? 'register' : 'login';
+
+        final existingHome =
+            database.getHomeIdByPhone(phone);
+
+        if (action == 'register' &&
+            existingHome != null) {
+          return jsonResponse(409, {
+            'success': false,
+            'message':
+                'Phone already registered. Please log in.',
+          });
+        }
+
+        if (action == 'login' &&
+            existingHome == null) {
+          return jsonResponse(404, {
+            'success': false,
+            'message':
+                'Phone not registered. Please register first.',
+          });
+        }
+
+        final pending = createOtp(phone, action);
+
+        phoneOtps['$action:$phone'] = pending;
+
+        print('----------------------------');
+        print('PHONE ${action.toUpperCase()}');
+        print('Phone Number: $phone');
+        print('LOCAL TEST OTP: ${pending.code}');
+        print('OTP valid for 5 minutes');
+        print('----------------------------');
+
+        return jsonResponse(200, {
+          'success': true,
+          'message':
+              'Demo OTP generated. Check backend terminal.',
+        });
+      }
+
+      // ======================================
+      // PHONE OTP VERIFICATION
+      // ======================================
+
+      if (method == 'POST' &&
+          (path == 'verify-owner' ||
+              path == 'verify-login')) {
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['otp'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid OTP request',
+          });
+        }
+
+        final action = path == 'verify-owner'
+            ? 'register'
+            : 'login';
+
+        final enteredOtp = data['otp'] as String;
+        final suppliedPhone = data['phone'];
+
+        final matching = phoneOtps.entries.where(
+          (entry) {
+            return entry.value.action == action &&
+                (suppliedPhone == null ||
+                    suppliedPhone ==
+                        entry.value.identity);
+          },
+        ).toList();
+
+        if (matching.length != 1) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Please request OTP again',
+          });
+        }
+
+        final entry = matching.single;
+        final pending = entry.value;
+
+        final error = checkOtp(
+          pending,
+          enteredOtp,
+          action,
+          () => phoneOtps.remove(entry.key),
+        );
+
+        if (error != null) {
+          return error;
+        }
+
+        final phone = pending.identity;
+        String homeId;
+
+        if (action == 'login') {
+          final existing =
+              database.getHomeIdByPhone(phone);
+
+          if (existing == null) {
+            phoneOtps.remove(entry.key);
+
+            return jsonResponse(404, {
+              'success': false,
+              'message':
+                  'Registered home not found',
+            });
+          }
+
+          homeId = existing;
+        } else {
+          if (database.getHomeIdByPhone(phone) !=
+              null) {
+            phoneOtps.remove(entry.key);
+
+            return jsonResponse(409, {
+              'success': false,
+              'message':
+                  'Phone already registered. Please log in.',
+            });
+          }
+
+          homeId = generateHomeId();
+
+          database.registerOwner(
+            homeId,
+            phone,
+          );
+        }
+
+        phoneOtps.remove(entry.key);
+
+        final token = createLoginSession(
+          identity: phone,
+          homeId: homeId,
+          role: 'PHONE_OWNER',
+          method: 'phone',
+        );
+
+        print(
+          'PHONE ${action.toUpperCase()} SUCCESS: $homeId',
+        );
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': action == 'login'
+              ? 'Login successful'
+              : 'Owner registered successfully',
+          'homeId': homeId,
+          'phone': phone,
+          'role': 'PHONE_OWNER',
+          'token': token,
+        });
+      }
+
+      // ======================================
+      // EMAIL REGISTRATION / LOGIN
+      // ======================================
+
+      if (method == 'POST' &&
+          (path == 'email-register' ||
+              path == 'email-login')) {
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['email'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Enter a valid email address',
+          });
+        }
+
+        final email =
+            (data['email'] as String)
+                .trim()
+                .toLowerCase();
+
+        if (!validEmail(email)) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Enter a valid email address',
+          });
+        }
+
+        final action =
+            path == 'email-register'
+                ? 'register'
+                : 'login';
+
+        final existingHome =
+            database.getHomeIdByEmail(email);
+
+        if (action == 'register' &&
+            existingHome != null) {
+          return jsonResponse(409, {
+            'success': false,
+            'message':
+                'Email already registered. Please log in.',
+          });
+        }
+
+        if (action == 'login' &&
+            existingHome == null) {
+          return jsonResponse(404, {
+            'success': false,
+            'message':
+                'Email not registered. Please register first.',
+          });
+        }
+
+        final pending = createOtp(
+          email,
+          action,
+        );
+
+        final otpKey = '$action:$email';
+
+        try {
+          await emailService.sendOtp(
+            email,
+            pending.code,
+          );
+        } catch (error) {
+          print(
+            'Email sending failed: ${error.runtimeType}',
+          );
+
+          return jsonResponse(502, {
+            'success': false,
+            'message':
+                'Could not send email OTP. Check Gmail SMTP setup.',
+          });
+        }
+
+        emailOtps[otpKey] = pending;
+
+        print('----------------------------');
+        print('EMAIL ${action.toUpperCase()}');
+        print('Email OTP sent to: $email');
+        print('OTP valid for 5 minutes');
+        print('----------------------------');
+
+        return jsonResponse(200, {
+          'success': true,
+          'message':
+              'OTP sent to your email address',
+        });
+      }
+
+      // ======================================
+      // EMAIL OTP VERIFICATION + MASTER TOKEN
+      // ======================================
+
+      if (method == 'POST' &&
+          (path == 'verify-email-register' ||
+              path == 'verify-email-login')) {
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['email'] is! String ||
+            data['otp'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Email and OTP are required',
+          });
+        }
+
+        final email =
+            (data['email'] as String)
+                .trim()
+                .toLowerCase();
+
+        final enteredOtp =
+            data['otp'] as String;
+
+        if (!validEmail(email)) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Invalid email address',
+          });
+        }
+
+        final action =
+            path == 'verify-email-register'
+                ? 'register'
+                : 'login';
+
+        final otpKey = '$action:$email';
+        final pending = emailOtps[otpKey];
+
+        final error = checkOtp(
+          pending,
+          enteredOtp,
+          action,
+          () => emailOtps.remove(otpKey),
+        );
+
+        if (error != null) {
+          return error;
+        }
+
+        String homeId;
+
+        if (action == 'login') {
+          final existing =
+              database.getHomeIdByEmail(email);
+
+          if (existing == null) {
+            emailOtps.remove(otpKey);
+
+            return jsonResponse(404, {
+              'success': false,
+              'message':
+                  'Registered email not found',
+            });
+          }
+
+          homeId = existing;
+        } else {
+          if (database.getHomeIdByEmail(email) !=
+              null) {
+            emailOtps.remove(otpKey);
+
+            return jsonResponse(409, {
+              'success': false,
+              'message':
+                  'Email already registered',
+            });
+          }
+
+          homeId = generateHomeId();
+
+          database.registerEmailOwner(
+            email,
+            homeId,
+          );
+        }
+
+        final masterRegistered =
+            database.registerMaster(email);
+
+        emailOtps.remove(otpKey);
+
+        if (!masterRegistered) {
+          return jsonResponse(409, {
+            'success': false,
+            'message':
+                'Could not assign MASTER role for this home.',
+          });
+        }
+
+        final token = createLoginSession(
+          identity: email,
+          homeId: homeId,
+          role: 'MASTER',
+          method: 'email',
+        );
+
+        print('----------------------------');
+        print('EMAIL ${action.toUpperCase()} SUCCESS');
+        print('Email: $email');
+        print('Home ID: $homeId');
+        print('Role: MASTER');
+        print('Login session created');
+        print('----------------------------');
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': action == 'login'
+              ? 'Email login successful'
+              : 'Email registration successful',
+          'homeId': homeId,
+          'email': email,
+          'role': 'MASTER',
+          'token': token,
+          'expiresIn': 86400,
+        });
+      }
+
+      // ======================================
+      // NEW: MASTER INVITES FAMILY MEMBER
+      // ======================================
+
+      if (method == 'POST' &&
+          path == 'invite-family') {
+        // Check whether the user is logged in.
+        final session =
+            getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message':
+                'Please login first',
+          });
+        }
+
+        // Only an email MASTER can invite family.
+        if (session.role != 'MASTER' ||
+            session.method != 'email') {
+          return jsonResponse(403, {
+            'success': false,
+            'message':
+                'Only MASTER can invite family members',
+          });
+        }
+
+        // Read family email.
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['email'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Family email is required',
+          });
+        }
+
+        final familyEmail =
+            (data['email'] as String)
+                .trim()
+                .toLowerCase();
+
+        if (!validEmail(familyEmail)) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Enter a valid family email',
+          });
+        }
+
+        // Check that MASTER still belongs to this home.
+        if (database.getHomeIdByEmail(
+              session.identity,
+            ) !=
+            session.homeId) {
+          return jsonResponse(403, {
+            'success': false,
+            'message':
+                'MASTER home verification failed',
+          });
+        }
+
+        // Save invitation with FAMILY / PENDING status.
+        final invited =
+            database.inviteFamilyMember(
+          session.identity,
+          familyEmail,
+        );
+
+        if (!invited) {
+          return jsonResponse(409, {
+            'success': false,
+            'message':
+                'Invitation could not be created. Email may already be registered or invited.',
+          });
+        }
+
+        print('----------------------------');
+        print('FAMILY INVITATION CREATED');
+        print('MASTER: ${session.identity}');
+        print('FAMILY: $familyEmail');
+        print('Home ID: ${session.homeId}');
+        print('Status: PENDING');
+        print('----------------------------');
+
+        return jsonResponse(200, {
+          'success': true,
+          'message':
+              'Family invitation created successfully',
+          'familyEmail': familyEmail,
+          'homeId': session.homeId,
+          'role': 'FAMILY',
+          'status': 'PENDING',
+        });
+      }
+
+      // ======================================
+      // CHECK CURRENT LOGIN SESSION
+      // ======================================
+
+      if (method == 'GET' &&
+          path == 'me') {
+        final session =
+            getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message':
+                'Login required or session expired',
+          });
+        }
+
+        return jsonResponse(200, {
+          'success': true,
+          'identity': session.identity,
+          'homeId': session.homeId,
+          'role': session.role,
+          'method': session.method,
+        });
+      }
+
+      // ======================================
+      // LOGOUT
+      // ======================================
+
+      if (method == 'POST' &&
+          path == 'logout') {
+        final authorization =
+            request.headers['authorization'];
+
+        if (authorization == null ||
+            !authorization.startsWith('Bearer ')) {
+          return jsonResponse(401, {
+            'success': false,
+            'message':
+                'Login token required',
+          });
+        }
+
+        final token =
+            authorization.substring(7).trim();
+
+        final session =
+            getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message':
+                'Invalid or expired session',
+          });
+        }
+
+        sessions.remove(token);
+
+        return jsonResponse(200, {
+          'success': true,
+          'message':
+              'Logged out successfully',
+        });
+      }
+
+      return Response.notFound(
+        'Page not found',
+      );
+    },
+  );
+
+  final server = await io.serve(
+    handler,
+    '0.0.0.0',
+    8080,
+  );
+
+  print(
+    'Server running at '
+    'http://${server.address.host}:${server.port}',
+  );
+
+  print('SQLite Database Initialized');
+}

@@ -1,0 +1,14 @@
+# https://dart.dev/tools/private-files
+# Created by `dart pub`
+.dart_tool/
+
+/backups/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+.env.*
+
+
+*_backup.dart

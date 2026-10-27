@@ -1,0 +1,304 @@
+
+import 'package:sqlite3/sqlite3.dart';
+
+class AppDatabase {
+  late final Database db;
+
+  AppDatabase() {
+    db = sqlite3.open('smart_home.db');
+
+    // ==========================================
+    // 1. EXISTING PHONE OWNER TABLE
+    // ==========================================
+
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS homes (
+        id TEXT PRIMARY KEY,
+        owner_phone TEXT NOT NULL
+      )
+    ''');
+
+    // ==========================================
+    // 2. EXISTING EMAIL OWNER TABLE
+    // ==========================================
+
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS email_users (
+        email TEXT PRIMARY KEY,
+        phone TEXT,
+        home_id TEXT NOT NULL UNIQUE
+      )
+    ''');
+
+    // ==========================================
+    // 3. MASTER + FAMILY MEMBERS TABLE
+    // ==========================================
+
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS home_members (
+        email TEXT PRIMARY KEY,
+        home_id TEXT NOT NULL,
+        role TEXT NOT NULL
+          CHECK (role IN ('MASTER', 'FAMILY')),
+        status TEXT NOT NULL DEFAULT 'PENDING'
+          CHECK (status IN ('PENDING', 'ACTIVE'))
+      )
+    ''');
+
+    // ==========================================
+    // 4. ONLY ONE MASTER PER HOME
+    // ==========================================
+
+    db.execute('''
+      CREATE UNIQUE INDEX IF NOT EXISTS one_master_per_home
+      ON home_members(home_id)
+      WHERE role = 'MASTER'
+    ''');
+  }
+
+  // ==========================================
+  // EXISTING PHONE OWNER FUNCTIONS
+  // ==========================================
+
+  void registerOwner(String homeId, String phone) {
+    final statement = db.prepare(
+      'INSERT INTO homes (id, owner_phone) VALUES (?, ?)',
+    );
+
+    try {
+      statement.execute([homeId, phone]);
+    } finally {
+      statement.close();
+    }
+  }
+
+  String? getOwnerPhone(String homeId) {
+    final result = db.select(
+      'SELECT owner_phone FROM homes WHERE id = ?',
+      [homeId],
+    );
+
+    if (result.isEmpty) return null;
+
+    return result.first['owner_phone'] as String;
+  }
+
+  String? getHomeIdByPhone(String phone) {
+    final result = db.select(
+      'SELECT id FROM homes WHERE owner_phone = ? LIMIT 1',
+      [phone],
+    );
+
+    if (result.isEmpty) return null;
+
+    return result.first['id'] as String;
+  }
+
+  // ==========================================
+  // EXISTING EMAIL OWNER FUNCTIONS
+  // ==========================================
+
+  void registerEmailOwner(String email, String homeId) {
+    final statement = db.prepare(
+      'INSERT INTO email_users (email, home_id) VALUES (?, ?)',
+    );
+
+    try {
+      statement.execute([
+        email.toLowerCase().trim(),
+        homeId,
+      ]);
+    } finally {
+      statement.close();
+    }
+  }
+
+  String? getHomeIdByEmail(String email) {
+    final result = db.select(
+      'SELECT home_id FROM email_users WHERE email = ? LIMIT 1',
+      [email.toLowerCase().trim()],
+    );
+
+    if (result.isEmpty) return null;
+
+    return result.first['home_id'] as String;
+  }
+
+  void updateEmailUserPhone(String email, String phone) {
+    final statement = db.prepare(
+      'UPDATE email_users SET phone = ? WHERE email = ?',
+    );
+
+    try {
+      statement.execute([
+        phone,
+        email.toLowerCase().trim(),
+      ]);
+    } finally {
+      statement.close();
+    }
+  }
+
+  bool emailHomeIdExists(String homeId) {
+    final result = db.select(
+      'SELECT 1 FROM email_users WHERE home_id = ? LIMIT 1',
+      [homeId],
+    );
+
+    return result.isNotEmpty;
+  }
+
+  // ==========================================
+  // REGISTER EXISTING EMAIL AS MASTER
+  // ==========================================
+
+  bool registerMaster(String email) {
+    final normalizedEmail = email.trim().toLowerCase();
+
+    final homeId = getHomeIdByEmail(normalizedEmail);
+
+    if (homeId == null) {
+      return false;
+    }
+
+    final existingMaster = db.select(
+      '''
+      SELECT email
+      FROM home_members
+      WHERE home_id = ? AND role = 'MASTER'
+      LIMIT 1
+      ''',
+      [homeId],
+    );
+
+    if (existingMaster.isNotEmpty) {
+      return existingMaster.first['email'] == normalizedEmail;
+    }
+
+    final existingMember = db.select(
+      '''
+      SELECT email
+      FROM home_members
+      WHERE email = ?
+      LIMIT 1
+      ''',
+      [normalizedEmail],
+    );
+
+    if (existingMember.isNotEmpty) {
+      return false;
+    }
+
+    final statement = db.prepare('''
+      INSERT INTO home_members (
+        email,
+        home_id,
+        role,
+        status
+      )
+      VALUES (?, ?, 'MASTER', 'ACTIVE')
+    ''');
+
+    try {
+      statement.execute([
+        normalizedEmail,
+        homeId,
+      ]);
+
+      return true;
+    } finally {
+      statement.close();
+    }
+  }
+
+  // ==========================================
+  // NEW: INVITE FAMILY MEMBER
+  // ==========================================
+
+  bool inviteFamilyMember(
+    String masterEmail,
+    String familyEmail,
+  ) {
+    final normalizedMaster = masterEmail.trim().toLowerCase();
+    final normalizedFamily = familyEmail.trim().toLowerCase();
+
+    // Do not allow inviting yourself.
+    if (normalizedMaster == normalizedFamily) {
+      return false;
+    }
+
+    // Step 1: Check that the inviter is an ACTIVE MASTER.
+    final masterResult = db.select(
+      '''
+      SELECT home_id
+      FROM home_members
+      WHERE email = ?
+        AND role = 'MASTER'
+        AND status = 'ACTIVE'
+      LIMIT 1
+      ''',
+      [normalizedMaster],
+    );
+
+    if (masterResult.isEmpty) {
+      return false;
+    }
+
+    // Step 2: Get MASTER's existing Home ID.
+    final homeId = masterResult.first['home_id'] as String;
+
+    // Step 3: Check if family email already belongs
+    // to any home.
+    final existingMember = db.select(
+      '''
+      SELECT email
+      FROM home_members
+      WHERE email = ?
+      LIMIT 1
+      ''',
+      [normalizedFamily],
+    );
+
+    if (existingMember.isNotEmpty) {
+      return false;
+    }
+
+    // Step 4: Prevent inviting an existing
+    // independently registered email owner.
+    final existingOwner = getHomeIdByEmail(normalizedFamily);
+
+    if (existingOwner != null) {
+      return false;
+    }
+
+    // Step 5: Save FAMILY member as PENDING.
+    final statement = db.prepare('''
+      INSERT INTO home_members (
+        email,
+        home_id,
+        role,
+        status
+      )
+      VALUES (?, ?, 'FAMILY', 'PENDING')
+    ''');
+
+    try {
+      statement.execute([
+        normalizedFamily,
+        homeId,
+      ]);
+
+      return true;
+    } finally {
+      statement.close();
+    }
+  }
+
+  // ==========================================
+  // CLOSE DATABASE
+  // ==========================================
+
+  void close() {
+    db.close();
+  }
+}

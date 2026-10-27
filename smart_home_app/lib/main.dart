@@ -6,11 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
-// Android phone connected using USB + adb reverse.
-// Windows desktop uses localhost.
+// Connect Android phone to laptop backend over local Wi-Fi/network.
 String get baseUrl {
   if (Platform.isAndroid) {
-    return 'http://127.0.0.1:8080';
+    return 'http://192.168.1.26:8080';
   }
   return 'http://localhost:8080';
 }
@@ -38,6 +37,8 @@ class SmartHomeApp extends StatelessWidget {
   }
 }
 
+enum OtpMethod { email, phone }
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -46,15 +47,21 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  final emailController = TextEditingController();
   final phoneController = TextEditingController();
   final otpController = TextEditingController();
+
+  OtpMethod selectedMethod = OtpMethod.email;
 
   bool isRegistering = false;
   bool otpRequested = false;
   bool isLoading = false;
 
+  bool get isEmail => selectedMethod == OtpMethod.email;
+
   @override
   void dispose() {
+    emailController.dispose();
     phoneController.dispose();
     otpController.dispose();
     super.dispose();
@@ -68,14 +75,42 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  String get endpointForSend {
+    if (isEmail) {
+      return isRegistering ? 'email-register' : 'email-login';
+    }
+    return isRegistering ? 'register' : 'send-otp';
+  }
+
+  String get endpointForVerify {
+    if (isEmail) {
+      return isRegistering
+          ? 'verify-email-register'
+          : 'verify-email-login';
+    }
+    return isRegistering ? 'verify-owner' : 'verify-login';
+  }
+
   Future<void> sendOtp() async {
     if (isLoading) return;
 
+    final email = emailController.text.trim().toLowerCase();
     final phone = phoneController.text.trim();
 
-    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
-      showMessage('Please enter a valid 10-digit phone number.');
-      return;
+    if (isEmail) {
+      final validEmail = RegExp(
+        r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+      ).hasMatch(email);
+
+      if (!validEmail) {
+        showMessage('Please enter a valid email address.');
+        return;
+      }
+    } else {
+      if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
+        showMessage('Please enter a valid 10-digit phone number.');
+        return;
+      }
     }
 
     setState(() {
@@ -83,15 +118,15 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      final endpoint = isRegistering ? 'register' : 'send-otp';
-
       final response = await http
           .post(
-            Uri.parse('$baseUrl/$endpoint'),
+            Uri.parse('$baseUrl/$endpointForSend'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'phone': phone}),
+            body: jsonEncode(
+              isEmail ? {'email': email} : {'phone': phone},
+            ),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 30));
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
 
@@ -103,7 +138,11 @@ class _LoginScreenState extends State<LoginScreen> {
           otpController.clear();
         });
 
-        showMessage('OTP generated. Check laptop backend terminal.');
+        showMessage(
+          isEmail
+              ? 'OTP sent to your email. Check Inbox or Spam.'
+              : 'Demo OTP generated. Check laptop backend terminal.',
+        );
       } else {
         showMessage(
           data['message']?.toString() ?? 'Failed to request OTP.',
@@ -111,7 +150,7 @@ class _LoginScreenState extends State<LoginScreen> {
       }
     } catch (error) {
       showMessage(
-        'Cannot connect to backend. Check server and USB connection.',
+        'Cannot connect to backend. Check server and Wi-Fi connection.',
       );
       debugPrint('Send OTP error: $error');
     } finally {
@@ -143,16 +182,20 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      final endpoint =
-          isRegistering ? 'verify-owner' : 'verify-login';
+      final email = emailController.text.trim().toLowerCase();
+      final phone = phoneController.text.trim();
+
+      final requestBody = isEmail
+          ? {'email': email, 'otp': otp}
+          : {'phone': phone, 'otp': otp};
 
       final response = await http
           .post(
-            Uri.parse('$baseUrl/$endpoint'),
+            Uri.parse('$baseUrl/$endpointForVerify'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'otp': otp}),
+            body: jsonEncode(requestBody),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
 
@@ -160,16 +203,25 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (response.statusCode == 200 && data['success'] == true) {
         final homeId = data['homeId']?.toString();
+        final token = data['token']?.toString();
+        final role = data['role']?.toString();
 
         if (homeId == null || homeId.isEmpty) {
           showMessage('Home ID missing from server response.');
           return;
         }
 
-        final phone = data['phone']?.toString() ??
-            phoneController.text.trim();
+        if (token == null || token.isEmpty || role == null || role.isEmpty) {
+          showMessage('Login token or role missing from server response.');
+          return;
+        }
 
         final registered = isRegistering;
+        final identity = isEmail
+            ? (data['email']?.toString() ?? email)
+            : (data['phone']?.toString() ?? phone);
+
+        final method = selectedMethod;
 
         setState(() {
           otpRequested = false;
@@ -180,8 +232,11 @@ class _LoginScreenState extends State<LoginScreen> {
           MaterialPageRoute(
             builder: (_) => HomeScreen(
               homeId: homeId,
-              phone: phone,
+              identity: identity,
+              method: method,
               registered: registered,
+              token: token,
+              role: role,
             ),
           ),
         );
@@ -208,7 +263,18 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       isRegistering = register;
       otpRequested = false;
+      emailController.clear();
       phoneController.clear();
+      otpController.clear();
+    });
+  }
+
+  void changeMethod(OtpMethod method) {
+    if (isLoading || selectedMethod == method) return;
+
+    setState(() {
+      selectedMethod = method;
+      otpRequested = false;
       otpController.clear();
     });
   }
@@ -242,6 +308,39 @@ class _LoginScreenState extends State<LoginScreen> {
         borderSide: const BorderSide(
           color: Color(0xFF9C7BFF),
           width: 1.6,
+        ),
+      ),
+    );
+  }
+
+  Widget methodButton({
+    required OtpMethod method,
+    required String label,
+    required IconData icon,
+  }) {
+    final selected = selectedMethod == method;
+
+    return Expanded(
+      child: OutlinedButton.icon(
+        onPressed: isLoading ? null : () => changeMethod(method),
+        icon: Icon(icon, size: 19),
+        label: Text(label),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: selected
+              ? Colors.white
+              : const Color(0xFFC7C9E8),
+          backgroundColor: selected
+              ? const Color(0xFF6244B7)
+              : const Color(0x3319183C),
+          side: BorderSide(
+            color: selected
+                ? const Color(0xFFAA85FF)
+                : const Color(0xFF49477E),
+          ),
+          padding: const EdgeInsets.symmetric(vertical: 15),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
         ),
       ),
     );
@@ -313,36 +412,72 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 8),
                     Text(
                       isRegistering
-                          ? 'Verify your phone number to register'
-                          : 'Enter your phone number to continue',
+                          ? 'Verify your ${isEmail ? 'email' : 'phone number'} to register'
+                          : 'Enter your ${isEmail ? 'email' : 'phone number'} to continue',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontSize: 14,
                         color: Color(0xFFC7C9E8),
                       ),
                     ),
-                    const SizedBox(height: 28),
-                    TextField(
-                      controller: phoneController,
-                      enabled: !otpRequested && !isLoading,
-                      keyboardType: TextInputType.phone,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(10),
+                    const SizedBox(height: 24),
+
+                    // Choose email or phone.
+                    Row(
+                      children: [
+                        methodButton(
+                          method: OtpMethod.email,
+                          label: 'Email',
+                          icon: Icons.email_outlined,
+                        ),
+                        const SizedBox(width: 12),
+                        methodButton(
+                          method: OtpMethod.phone,
+                          label: 'Phone',
+                          icon: Icons.phone_android,
+                        ),
                       ],
-                      style: const TextStyle(color: Colors.white),
-                      decoration: inputDecoration(
-                        hint: 'Phone Number',
-                        icon: Icons.phone_android,
-                      ).copyWith(
-                        prefixText: '+91  ',
-                        prefixStyle: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
+                    ),
+
+                    const SizedBox(height: 20),
+
+                    if (isEmail)
+                      TextField(
+                        controller: emailController,
+                        enabled: !otpRequested && !isLoading,
+                        keyboardType: TextInputType.emailAddress,
+                        textCapitalization: TextCapitalization.none,
+                        autocorrect: false,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: inputDecoration(
+                          hint: 'Email Address',
+                          icon: Icons.email_outlined,
+                        ),
+                      )
+                    else
+                      TextField(
+                        controller: phoneController,
+                        enabled: !otpRequested && !isLoading,
+                        keyboardType: TextInputType.phone,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(10),
+                        ],
+                        style: const TextStyle(color: Colors.white),
+                        decoration: inputDecoration(
+                          hint: 'Phone Number',
+                          icon: Icons.phone_android,
+                        ).copyWith(
+                          prefixText: '+91  ',
+                          prefixStyle: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                          ),
                         ),
                       ),
-                    ),
+
                     const SizedBox(height: 18),
+
                     if (otpRequested) ...[
                       TextField(
                         controller: otpController,
@@ -362,10 +497,12 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      const Text(
-                        'Demo OTP appears in your laptop backend terminal.',
+                      Text(
+                        isEmail
+                            ? 'Check your email Inbox or Spam for the OTP.'
+                            : 'Demo OTP appears in your laptop backend terminal.',
                         textAlign: TextAlign.center,
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 12,
                           color: Color(0xFFC7C9E8),
                         ),
@@ -380,15 +517,19 @@ class _LoginScreenState extends State<LoginScreen> {
                                   otpController.clear();
                                 });
                               },
-                        child: const Text(
-                          'Change Phone Number',
-                          style: TextStyle(
+                        child: Text(
+                          isEmail
+                              ? 'Change Email Address'
+                              : 'Change Phone Number',
+                          style: const TextStyle(
                             color: Color(0xFFAA85FF),
                           ),
                         ),
                       ),
                     ],
+
                     const SizedBox(height: 20),
+
                     Container(
                       height: 58,
                       decoration: BoxDecoration(
@@ -450,7 +591,9 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                       ),
                     ),
+
                     const SizedBox(height: 24),
+
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -490,18 +633,26 @@ class _LoginScreenState extends State<LoginScreen> {
 
 class HomeScreen extends StatelessWidget {
   final String homeId;
-  final String phone;
+  final String identity;
+  final OtpMethod method;
   final bool registered;
+  final String token;
+  final String role;
 
   const HomeScreen({
     super.key,
     required this.homeId,
-    required this.phone,
+    required this.identity,
+    required this.method,
     required this.registered,
+    required this.token,
+    required this.role,
   });
 
   @override
   Widget build(BuildContext context) {
+    final isEmail = method == OtpMethod.email;
+
     return Scaffold(
       backgroundColor: const Color(0xFF080E28),
       appBar: AppBar(
@@ -529,6 +680,7 @@ class HomeScreen extends StatelessWidget {
                   fontSize: 24,
                   fontWeight: FontWeight.bold,
                 ),
+                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 20),
               Text(
@@ -537,14 +689,16 @@ class HomeScreen extends StatelessWidget {
                   color: Colors.white,
                   fontSize: 18,
                 ),
+                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 10),
               Text(
-                'Phone: $phone',
+                '${isEmail ? 'Email' : 'Phone'}: $identity',
                 style: const TextStyle(
                   color: Color(0xFFC7C9E8),
                   fontSize: 16,
                 ),
+                textAlign: TextAlign.center,
               ),
             ],
           ),
