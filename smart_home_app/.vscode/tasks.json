@@ -1,0 +1,31 @@
+
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start Smart Home Backend",
+      "type": "shell",
+      "command": "dart",
+      "args": [
+        "run",
+        "bin/my_backend.dart"
+      ],
+      "options": {
+        "cwd": "C:\\src\\my_backend"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "smart-home-backend",
+        "pattern": {
+          "regexp": "^(.*)$",
+          "message": 1
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^.*$",
+          "endsPattern": "Server running at http://.*"
+        }
+      }
+    }
+  ]
+}
