@@ -11,7 +11,7 @@
         "bin/my_backend.dart"
       ],
       "options": {
-        "cwd": "${workspaceFolder}/my_backend"
+        "cwd": "C:\\src\\my_backend"
       },
       "isBackground": true,
       "problemMatcher": {

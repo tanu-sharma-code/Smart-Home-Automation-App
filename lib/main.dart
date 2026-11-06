@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 String get baseUrl {
   return 'http://192.168.1.26:8080';
 }
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const SmartHomeApp());
@@ -597,6 +598,7 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 }
+
 // HOME PAGE
 class HomeScreen extends StatefulWidget {
   final String homeId;
@@ -668,6 +670,7 @@ class _HomeScreenState extends State<HomeScreen> {
       devices.add(device);
     });
     await _saveDevices();
+    if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('${device['name']} added successfully')),
@@ -870,75 +873,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-// RENAME RELAY DIALOG
-// The dialog owns its TextEditingController and disposes it with its State.
-class RenameRelayDialog extends StatefulWidget {
-  final int relayNumber;
-  final String initialName;
-
-  const RenameRelayDialog({
-    super.key,
-    required this.relayNumber,
-    required this.initialName,
-  });
-
-  @override
-  State<RenameRelayDialog> createState() => _RenameRelayDialogState();
-}
-
-class _RenameRelayDialogState extends State<RenameRelayDialog> {
-  late final TextEditingController nameController;
-
-  @override
-  void initState() {
-    super.initState();
-    nameController = TextEditingController(text: widget.initialName);
-  }
-
-  @override
-  void dispose() {
-    nameController.dispose();
-    super.dispose();
-  }
-
-  void save() {
-    Navigator.of(context).pop(nameController.text.trim());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: const Color(0xFF17143D),
-      title: Text(
-        'Rename Relay ${widget.relayNumber}',
-        style: const TextStyle(color: Colors.white),
-      ),
-      content: TextField(
-        controller: nameController,
-        autofocus: true,
-        maxLength: 30,
-        textInputAction: TextInputAction.done,
-        style: const TextStyle(color: Colors.white),
-        decoration: const InputDecoration(
-          labelText: 'Enter new name',
-          hintText: 'e.g. Bedroom Light',
-        ),
-        onSubmitted: (_) => save(),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          onPressed: save,
-          child: const Text('Save'),
-        ),
-      ],
-    );
-  }
-}
-
 // DEVICE DETAILS PAGE
 class DeviceDetailsPage extends StatefulWidget {
   final Map<String, String> device;
@@ -969,36 +903,67 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
   }
 
   Future<void> renameRelay({required int relayNumber}) async {
-    final currentName = relayNumber == 1 ? relay1Name : relay2Name;
+  String newName = relayNumber == 1 ? relay1Name : relay2Name;
 
-    final newName = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => RenameRelayDialog(
-        relayNumber: relayNumber,
-        initialName: currentName,
-      ),
-    );
+  final result = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF17143D),
+        title: Text(
+          'Rename Relay $relayNumber',
+          style: const TextStyle(color: Colors.white),
+        ),
+        content: TextFormField(
+          initialValue: newName,
+          autofocus: true,
+          maxLength: 30,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            labelText: 'Enter new name',
+            hintText: 'e.g. Bedroom Light',
+          ),
+          onChanged: (value) {
+            newName = value;
+          },
+          onFieldSubmitted: (value) {
+            Navigator.pop(dialogContext, value.trim());
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(dialogContext, newName.trim());
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      );
+    },
+  );
 
-    if (!mounted || newName == null || newName.isEmpty) return;
+  if (result == null || result.trim().isEmpty || !mounted) return;
 
-    setState(() {
-      if (relayNumber == 1) {
-        relay1Name = newName;
-        widget.device['relay1Name'] = newName;
-      } else {
-        relay2Name = newName;
-        widget.device['relay2Name'] = newName;
-      }
-    });
+  setState(() {
+    if (relayNumber == 1) {
+      relay1Name = result.trim();
+      widget.device['relay1Name'] = result.trim();
+    } else {
+      relay2Name = result.trim();
+      widget.device['relay2Name'] = result.trim();
+    }
+  });
 
-    widget.onDeviceUpdated(Map<String, String>.from(widget.device));
+  widget.onDeviceUpdated(Map<String, String>.from(widget.device));
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Relay $relayNumber name saved.')),
-    );
-  }
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text('Relay $relayNumber name saved.')),
+  );
+}
 
   Widget detailRow(String label, String value, IconData icon) {
     return Container(
@@ -1196,12 +1161,23 @@ class _ConfigurePageState extends State<ConfigurePage> {
     }
 
     if (isScanning) return;
+
+    // Generic Bluetooth Classic scanning is Android-only in this app.
+    if (selectedType == 'Bluetooth Classic' && !Platform.isAndroid) {
+      showMessage(
+        'Bluetooth Classic scanning is not supported on iPhone. '
+        'Please select Bluetooth BLE or Wi-Fi.',
+      );
+      return;
+    }
+
     setState(() => isScanning = true);
 
     try {
       if (selectedType == 'Bluetooth Classic') {
-        // Ask the plugin for the Android Bluetooth scan/connect permissions.
-        final permissionStatus = await classicBluetooth.requestPermissions();
+        final permissionStatus =
+            await classicBluetooth.requestPermissions();
+
         if (permissionStatus != BtcPermissionStatus.granted &&
             permissionStatus != BtcPermissionStatus.notRequired) {
           showMessage(
@@ -1234,21 +1210,33 @@ class _ConfigurePageState extends State<ConfigurePage> {
               : 'Classic scan finished. Tap a device to connect.',
         );
       } else {
-        final scanPermission = await Permission.bluetoothScan.request();
-        final connectPermission = await Permission.bluetoothConnect.request();
+        // Android 12+ permissions are requested only on Android.
+        // iOS BLE permissions are handled by FlutterBluePlus.
+        if (Platform.isAndroid) {
+          final scanPermission =
+              await Permission.bluetoothScan.request();
+          final connectPermission =
+              await Permission.bluetoothConnect.request();
 
-        if (!scanPermission.isGranted || !connectPermission.isGranted) {
-          showMessage('Bluetooth permission is required to scan BLE devices.');
-          return;
+          if (!scanPermission.isGranted ||
+              !connectPermission.isGranted) {
+            showMessage(
+              'Bluetooth permission is required to scan BLE devices.',
+            );
+            return;
+          }
         }
 
         final supported = await FlutterBluePlus.isSupported;
         if (!supported) {
-          showMessage('This phone does not support Bluetooth Low Energy.');
+          showMessage(
+            'This phone does not support Bluetooth Low Energy.',
+          );
           return;
         }
 
-        final adapterState = await FlutterBluePlus.adapterState.first;
+        final adapterState =
+            await FlutterBluePlus.adapterState.first;
         if (adapterState != BluetoothAdapterState.on) {
           showMessage('Please turn on Bluetooth, then scan again.');
           return;
@@ -1268,6 +1256,13 @@ class _ConfigurePageState extends State<ConfigurePage> {
   }
 
   Future<void> connectClassicDevice(BtcDevice device, String name) async {
+    if (!Platform.isAndroid) {
+      showMessage(
+        'Bluetooth Classic connection is not supported on iPhone.',
+      );
+      return;
+    }
+
     if (isConnectingClassic) return;
 
     final address = device.address.trim();
@@ -1328,6 +1323,11 @@ class _ConfigurePageState extends State<ConfigurePage> {
     final name = nameController.text.trim();
     if (name.isEmpty) {
       showMessage('Please enter a device name.');
+      return;
+    }
+
+    if (selectedType == 'Bluetooth Classic' && !Platform.isAndroid) {
+      showMessage('Bluetooth Classic is not available on iPhone.');
       return;
     }
 
@@ -1527,16 +1527,20 @@ class _ConfigurePageState extends State<ConfigurePage> {
                     borderSide: const BorderSide(color: Color(0xFF49477E)),
                   ),
                 ),
-                items: const [
-                  DropdownMenuItem(
+                items: [
+                  const DropdownMenuItem(
                     value: 'Bluetooth BLE',
                     child: Text('Bluetooth Low Energy (BLE)'),
                   ),
-                  DropdownMenuItem(
-                    value: 'Bluetooth Classic',
-                    child: Text('Bluetooth Classic'),
+                  if (Platform.isAndroid)
+                    const DropdownMenuItem(
+                      value: 'Bluetooth Classic',
+                      child: Text('Bluetooth Classic'),
+                    ),
+                  const DropdownMenuItem(
+                    value: 'Wi-Fi',
+                    child: Text('Wi-Fi'),
                   ),
-                  DropdownMenuItem(value: 'Wi-Fi', child: Text('Wi-Fi')),
                 ],
                 onChanged: (value) {
                   if (value == null) return;
