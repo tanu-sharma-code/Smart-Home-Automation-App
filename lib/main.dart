@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:http/http.dart' as http;
+import 'package:http/http.dart'as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 // Backend URL
+// Android phone connected by USB: run `adb reverse tcp:8080 tcp:8080`.
+// The app can then reach the laptop backend through 127.0.0.1.
 String get baseUrl {
   return 'http://192.168.1.26:8080';
 }
@@ -628,24 +630,60 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    // Load previously saved devices as soon as Home Screen opens.
     _loadDevices();
+  }
+  bool isLoadingDevices = false;
+
+  // Current backend device APIs are enabled only for Email MASTER accounts.
+  bool get canUseDeviceBackend =>
+      widget.method == OtpMethod.email &&
+      widget.role.toUpperCase() == 'MASTER';
+
+  Map<String, String> _deviceFromBackend(Map<String, dynamic> item) {
+    final name = (item['name'] ?? item['device_name'] ?? '').toString();
+    final mac = (item['mac'] ?? item['MAC'] ?? item['address'] ?? '').toString();
+
+    return {
+      'deviceId': (item['deviceId'] ?? item['id'] ?? '').toString(),
+      'name': name,
+      'device_name': name,
+      'type': (item['type'] ?? 'Device').toString(),
+      'MAC': mac,
+      'address': (item['address'] ?? mac).toString(),
+      'relay': (item['relay'] ?? 2).toString(),
+      'connected': item['connected'] == true ||
+              item['connected'].toString().toLowerCase() == 'true'
+          ? 'true'
+          : 'false',
+    };
   }
 
   Future<void> _loadDevices() async {
+    // Load the local copy first so the screen can show saved device details
+    // immediately, including relay names.
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString('smart_home_devices_${widget.homeId}');
-    if (saved == null || saved.isEmpty || !mounted) return;
 
-    try {
-      final decoded = jsonDecode(saved) as List<dynamic>;
-      setState(() {
-        devices
-          ..clear()
-          ..addAll(decoded.map((item) =>
-              Map<String, String>.from(item as Map)));
-      });
-    } catch (error) {
-      debugPrint('Could not load saved devices: $error');
+    if (saved != null && saved.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(saved) as List<dynamic>;
+        if (!mounted) return;
+        setState(() {
+          devices
+            ..clear()
+            ..addAll(decoded.map(
+              (item) => Map<String, String>.from(item as Map),
+            ));
+        });
+      } catch (error) {
+        debugPrint('Could not load saved devices: $error');
+      }
+    }
+
+    // For Email MASTER accounts, the backend database is the source of truth.
+    if (canUseDeviceBackend) {
+      await _fetchDevicesFromBackend(showErrors: false);
     }
   }
 
@@ -654,6 +692,88 @@ class _HomeScreenState extends State<HomeScreen> {
     await prefs.setString(
       'smart_home_devices_${widget.homeId}',
       jsonEncode(devices),
+    );
+  }
+
+  Future<void> _fetchDevicesFromBackend({bool showErrors = true}) async {
+    if (!canUseDeviceBackend) return;
+
+    if (mounted) setState(() => isLoadingDevices = true);
+
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/devices'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 20));
+
+      final dynamic decoded = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && decoded is Map<String, dynamic>) {
+        final rawDevices = decoded['devices'];
+
+        if (rawDevices is List) {
+          final serverDevices = rawDevices
+              .whereType<Map>()
+              .map((item) => _deviceFromBackend(
+                    Map<String, dynamic>.from(item),
+                  ))
+              .toList();
+
+          // Keep locally saved relay labels when the same backend device exists.
+          for (final serverDevice in serverDevices) {
+            final id = serverDevice['deviceId'];
+            final oldDevice = devices.cast<Map<String, String>?>().firstWhere(
+                  (item) =>
+                      item != null &&
+                      item['deviceId'] == id &&
+                      id != null &&
+                      id.isNotEmpty,
+                  orElse: () => null,
+                );
+            if (oldDevice != null) {
+              if (oldDevice['relay1Name'] != null) {
+                serverDevice['relay1Name'] = oldDevice['relay1Name']!;
+              }
+              if (oldDevice['relay2Name'] != null) {
+                serverDevice['relay2Name'] = oldDevice['relay2Name']!;
+              }
+            }
+          }
+
+          if (!mounted) return;
+          setState(() {
+            devices
+              ..clear()
+              ..addAll(serverDevices);
+          });
+          await _saveDevices();
+        } else if (showErrors) {
+          _showMessage('Backend response mein devices list nahi mili.');
+        }
+      } else {
+        final message = decoded is Map
+            ? (decoded['message']?.toString() ?? 'Could not load devices.')
+            : 'Could not load devices.';
+        if (showErrors) _showMessage(message);
+        debugPrint('Load devices failed: ${response.statusCode} ${response.body}');
+      }
+    } catch (error) {
+      if (showErrors) {
+        _showMessage('Backend se devices load nahi ho sake. Server check karo.');
+      }
+      debugPrint('Load devices error: $error');
+    } finally {
+      if (mounted) setState(() => isLoadingDevices = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
     );
   }
 
@@ -666,15 +786,147 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (!mounted || device == null) return;
 
+    if (canUseDeviceBackend) {
+      try {
+        final response = await http.post(
+          Uri.parse('$baseUrl/devices'),
+          headers: {
+            'Authorization': 'Bearer ${widget.token}',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'name': device['name'] ?? device['device_name'] ?? '',
+            'type': device['type'] ?? 'Device',
+            'mac': device['MAC'] ?? device['address'] ?? '',
+            'address': device['address'] ?? device['MAC'] ?? '',
+            'relay': int.tryParse(device['relay'] ?? '2') ?? 2,
+            'connected': device['connected'] == 'true',
+          }),
+        ).timeout(const Duration(seconds: 20));
+
+        dynamic data;
+        try {
+          data = jsonDecode(response.body);
+        } catch (_) {
+          data = null;
+        }
+
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          await _fetchDevicesFromBackend();
+          if (!mounted) return;
+          _showMessage('${device['name']} added successfully.');
+        } else {
+          final message = data is Map
+              ? (data['message']?.toString() ?? 'Device save nahi hua.')
+              : 'Device save nahi hua.';
+          _showMessage(message);
+          debugPrint('Save device failed: ${response.statusCode} ${response.body}');
+        }
+      } catch (error) {
+        _showMessage('Backend se connect nahi ho paya. Device save nahi hua.');
+        debugPrint('Save device error: $error');
+      }
+      return;
+    }
+
+    // Existing local-only behavior for accounts not yet enabled for device APIs.
     setState(() {
       devices.add(device);
     });
     await _saveDevices();
     if (!mounted) return;
+    _showMessage('${device['name']} added successfully (local storage).');
+  }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${device['name']} added successfully')),
+  Future<void> _confirmDeleteDevice(int index) async {
+    if (index < 0 || index >= devices.length) return;
+
+    final deviceName = devices[index]['name'] ?? 'this device';
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF17143D),
+          title: const Text(
+            'Delete device?',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: Text(
+            'Are you sure you want to delete "$deviceName"?',
+            style: const TextStyle(color: Color(0xFFC7C9E8)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text(
+                'Cancel',
+                style: TextStyle(color: Color(0xFFC4B5FD)),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
     );
+
+    if (shouldDelete != true || !mounted) return;
+    if (index >= devices.length) return;
+
+    await _deleteDevice(index);
+  }
+
+  Future<void> _deleteDevice(int index) async {
+    final device = devices[index];
+    final deviceId = device['deviceId'];
+
+    if (canUseDeviceBackend && deviceId != null && deviceId.isNotEmpty) {
+      try {
+        final response = await http.delete(
+          Uri.parse('$baseUrl/devices/${Uri.encodeComponent(deviceId)}'),
+          headers: {
+            'Authorization': 'Bearer ${widget.token}',
+            'Content-Type': 'application/json',
+          },
+        ).timeout(const Duration(seconds: 20));
+
+        if (response.statusCode != 200) {
+          dynamic data;
+          try {
+            data = jsonDecode(response.body);
+          } catch (_) {
+            data = null;
+          }
+          final message = data is Map
+              ? (data['message']?.toString() ?? 'Device delete nahi hua.')
+              : 'Device delete nahi hua.';
+          _showMessage(message);
+          debugPrint('Delete device failed: ${response.statusCode} ${response.body}');
+          return;
+        }
+
+        await _fetchDevicesFromBackend();
+        if (mounted) _showMessage('Device deleted successfully.');
+        return;
+      } catch (error) {
+        _showMessage('Backend se connect nahi ho paya. Device delete nahi hua.');
+        debugPrint('Delete device error: $error');
+        return;
+      }
+    }
+
+    setState(() {
+      devices.removeAt(index);
+    });
+    await _saveDevices();
+    if (mounted) _showMessage('Device removed.');
   }
 
   @override
@@ -686,6 +938,16 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: const Color(0xFF17143D),
         foregroundColor: Colors.white,
         elevation: 0,
+        actions: [
+          if (canUseDeviceBackend)
+            IconButton(
+              tooltip: 'Refresh devices',
+              onPressed: isLoadingDevices
+                  ? null
+                  : () => _fetchDevicesFromBackend(),
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
       ),
       body: SafeArea(
         child: Padding(
@@ -734,120 +996,120 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
               const SizedBox(height: 8),
-              Expanded(
-                child: devices.isEmpty
-                    ? Center(
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(28),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF17143D),
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(
-                              color: const Color(0xFF452078),
-                            ),
-                          ),
-                          child: const Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.devices_other,
-                                size: 76,
-                                color: Color(0xFFC4B5FD),
-                              ),
-                              SizedBox(height: 18),
-                              Text(
-                                'No devices added',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                              SizedBox(height: 10),
-                              Text(
-                                'Your smart devices will appear here '
-                                'after you configure and save them.',
-                                style: TextStyle(
-                                  color: Color(0xFFC7C9E8),
-                                  fontSize: 14,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: devices.length,
-                        separatorBuilder: (_, _) =>
-                            const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          final device = devices[index];
-                          final type = device['type'] ?? 'Device';
-
-                          return Container(
+              if (isLoadingDevices && devices.isEmpty)
+                const Expanded(
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else
+                Expanded(
+                  child: devices.isEmpty
+                      ? Center(
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(28),
                             decoration: BoxDecoration(
                               color: const Color(0xFF17143D),
-                              borderRadius: BorderRadius.circular(18),
+                              borderRadius: BorderRadius.circular(24),
                               border: Border.all(
                                 color: const Color(0xFF452078),
                               ),
                             ),
-                            child: ListTile(
-                              leading: Icon(
-                                type == 'Wi-Fi'
-                                    ? Icons.wifi
-                                    : Icons.bluetooth,
-                                color: const Color(0xFFC4B5FD),
-                                size: 30,
-                              ),
-                              title: Text(
-                                device['name'] ?? 'Unnamed device',
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                              subtitle: Text(
-                                '$type device',
-                                style: const TextStyle(
-                                  color: Color(0xFFC7C9E8),
+                            child: const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.devices_other,
+                                  size: 76,
+                                  color: Color(0xFFC4B5FD),
                                 ),
-                              ),
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => DeviceDetailsPage(
-                                      device: Map<String, String>.from(device),
-                                      onDeviceUpdated: (updatedDevice) async {
-                                        final deviceIndex = devices.indexOf(device);
-                                        if (deviceIndex == -1) return;
-                                        setState(() {
-                                          devices[deviceIndex] = updatedDevice;
-                                        });
-                                        await _saveDevices();
-                                      },
-                                    ),
+                                SizedBox(height: 18),
+                                Text(
+                                  'No devices added',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                );
-                              },
-                              trailing: IconButton(
-                                tooltip: 'Remove device',
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  color: Colors.white70,
+                                  textAlign: TextAlign.center,
                                 ),
-                                onPressed: () {
-                                  setState(() {
-                                    devices.removeAt(index);
-                                  });
-                                  _saveDevices();
-                                },
-                              ),
+                                SizedBox(height: 10),
+                                Text(
+                                  'Your smart devices will appear here '
+                                  'after you configure and save them.',
+                                  style: TextStyle(
+                                    color: Color(0xFFC7C9E8),
+                                    fontSize: 14,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ],
                             ),
-                          );
-                        },
-                      ),
-              ),
+                          ),
+                        )
+                      : ListView.separated(
+                          itemCount: devices.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (context, index) {
+                            final device = devices[index];
+                            final type = device['type'] ?? 'Device';
+
+                            return Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF17143D),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: const Color(0xFF452078),
+                                ),
+                              ),
+                              child: ListTile(
+                                leading: Icon(
+                                  type == 'Wi-Fi'
+                                      ? Icons.wifi
+                                      : Icons.bluetooth,
+                                  color: const Color(0xFFC4B5FD),
+                                  size: 30,
+                                ),
+                                title: Text(
+                                  device['name'] ?? 'Unnamed device',
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                                subtitle: Text(
+                                  '$type device',
+                                  style: const TextStyle(
+                                    color: Color(0xFFC7C9E8),
+                                  ),
+                                ),
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => DeviceDetailsPage(
+                                        device: Map<String, String>.from(device),
+                                        onDeviceUpdated: (updatedDevice) async {
+                                          final deviceIndex = devices.indexOf(device);
+                                          if (deviceIndex == -1) return;
+                                          setState(() {
+                                            devices[deviceIndex] = updatedDevice;
+                                          });
+                                          await _saveDevices();
+                                        },
+                                      ),
+                                    ),
+                                  );
+                                },
+                                trailing: IconButton(
+                                  tooltip: 'Remove device',
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: Colors.white70,
+                                  ),
+                                  onPressed: () => _confirmDeleteDevice(index),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,

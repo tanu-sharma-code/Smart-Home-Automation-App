@@ -229,6 +229,17 @@ void main() async {
   }
 
   // ==========================================
+  // EMAIL MASTER VERIFICATION
+  // ==========================================
+
+  bool isValidEmailMaster(LoginSession session) {
+    return session.method == 'email' &&
+        session.role == 'MASTER' &&
+        database.getHomeIdByEmail(session.identity) ==
+            session.homeId;
+  }
+
+  // ==========================================
   // REQUEST HELPERS
   // ==========================================
 
@@ -695,12 +706,11 @@ void main() async {
       }
 
       // ======================================
-      // NEW: MASTER INVITES FAMILY MEMBER
+      // MASTER INVITES FAMILY MEMBER
       // ======================================
 
       if (method == 'POST' &&
           path == 'invite-family') {
-        // Check whether the user is logged in.
         final session =
             getLoginSession(request);
 
@@ -712,7 +722,6 @@ void main() async {
           });
         }
 
-        // Only an email MASTER can invite family.
         if (session.role != 'MASTER' ||
             session.method != 'email') {
           return jsonResponse(403, {
@@ -722,7 +731,6 @@ void main() async {
           });
         }
 
-        // Read family email.
         final data = await readJson(request);
 
         if (data == null ||
@@ -747,7 +755,6 @@ void main() async {
           });
         }
 
-        // Check that MASTER still belongs to this home.
         if (database.getHomeIdByEmail(
               session.identity,
             ) !=
@@ -759,7 +766,6 @@ void main() async {
           });
         }
 
-        // Save invitation with FAMILY / PENDING status.
         final invited =
             database.inviteFamilyMember(
           session.identity,
@@ -790,6 +796,299 @@ void main() async {
           'homeId': session.homeId,
           'role': 'FAMILY',
           'status': 'PENDING',
+        });
+      }
+
+      // ======================================
+      // DEVICE APIs - EMAIL MASTER ONLY
+      // ======================================
+
+      // --------------------------------------
+      // ADD DEVICE
+      // POST /devices
+      // --------------------------------------
+
+      if (method == 'POST' &&
+          path == 'devices') {
+        final session =
+            getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Please login first',
+          });
+        }
+
+        if (!isValidEmailMaster(session)) {
+          return jsonResponse(403, {
+            'success': false,
+            'message':
+                'Only the registered Email MASTER can manage devices',
+          });
+        }
+
+        final data = await readJson(request);
+
+        if (data == null) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid JSON',
+          });
+        }
+
+        // Support both name and device_name.
+        final rawName =
+            data['name'] ?? data['device_name'];
+
+        // Support both mac and MAC.
+        final rawMac =
+            data['mac'] ?? data['MAC'];
+
+        final rawType = data['type'];
+        final rawAddress = data['address'];
+
+        if (rawName is! String ||
+            rawType is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Device name and type are required',
+          });
+        }
+
+        final name = rawName.trim();
+        final type = rawType.trim();
+
+        if (name.isEmpty || type.isEmpty) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Device name and type cannot be empty',
+          });
+        }
+
+        if (rawMac != null && rawMac is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid MAC address',
+          });
+        }
+
+        if (rawAddress != null &&
+            rawAddress is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid device address',
+          });
+        }
+
+        // Relay validation.
+        int relay = 2;
+        final relayValue = data['relay'];
+
+        if (relayValue is int) {
+          relay = relayValue;
+        } else if (relayValue is String) {
+          final parsedRelay =
+              int.tryParse(relayValue);
+
+          if (parsedRelay == null) {
+            return jsonResponse(400, {
+              'success': false,
+              'message': 'Invalid relay value',
+            });
+          }
+
+          relay = parsedRelay;
+        } else if (relayValue != null) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid relay value',
+          });
+        }
+
+        if (relay < 0 || relay > 255) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Relay value must be between 0 and 255',
+          });
+        }
+
+        // Connected validation.
+        bool connected = false;
+        final connectedValue = data['connected'];
+
+        if (connectedValue is bool) {
+          connected = connectedValue;
+        } else if (connectedValue is String) {
+          final value =
+              connectedValue.toLowerCase();
+
+          if (value == 'true') {
+            connected = true;
+          } else if (value == 'false') {
+            connected = false;
+          } else {
+            return jsonResponse(400, {
+              'success': false,
+              'message': 'Invalid connected value',
+            });
+          }
+        } else if (connectedValue != null) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid connected value',
+          });
+        }
+
+        // Server generates unique device ID.
+        final deviceId =
+            'DEV${generateLoginToken()}';
+
+        // Home ID always comes from login session.
+        database.addDevice(
+          deviceId: deviceId,
+          homeId: session.homeId,
+          name: name,
+          type: type,
+          mac: (rawMac as String?)?.trim(),
+          address: (rawAddress as String?)?.trim(),
+          relay: relay,
+          connected: connected,
+        );
+
+        print('----------------------------');
+        print('DEVICE ADDED');
+        print('Device ID: $deviceId');
+        print('Device Name: $name');
+        print('Device Type: $type');
+        print('Home ID: ${session.homeId}');
+        print('----------------------------');
+
+        return jsonResponse(201, {
+          'success': true,
+          'message': 'Device added successfully',
+          'device': {
+            'deviceId': deviceId,
+            'name': name,
+            'type': type,
+            'mac': rawMac,
+            'address': rawAddress,
+            'relay': relay,
+            'connected': connected,
+          },
+        });
+      }
+
+      // --------------------------------------
+      // GET ALL DEVICES
+      // GET /devices
+      // --------------------------------------
+
+      if (method == 'GET' &&
+          path == 'devices') {
+        final session =
+            getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Please login first',
+          });
+        }
+
+        if (!isValidEmailMaster(session)) {
+          return jsonResponse(403, {
+            'success': false,
+            'message':
+                'Only the registered Email MASTER can view devices',
+          });
+        }
+
+        final databaseDevices =
+            database.getDevicesByHome(session.homeId);
+
+        final devices = databaseDevices.map(
+          (device) {
+            return {
+              'deviceId': device['device_id'],
+              'name': device['name'],
+              'type': device['type'],
+              'mac': device['mac'],
+              'address': device['address'],
+              'relay': device['relay'],
+              'connected': device['connected'] == 1,
+              'createdAt': device['created_at'],
+            };
+          },
+        ).toList();
+
+        return jsonResponse(200, {
+          'success': true,
+          'devices': devices,
+        });
+      }
+
+      // --------------------------------------
+      // DELETE DEVICE
+      // DELETE /devices/{deviceId}
+      // --------------------------------------
+
+      if (method == 'DELETE' &&
+          request.url.pathSegments.length == 2 &&
+          request.url.pathSegments[0] == 'devices') {
+        final session =
+            getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Please login first',
+          });
+        }
+
+        if (!isValidEmailMaster(session)) {
+          return jsonResponse(403, {
+            'success': false,
+            'message':
+                'Only the registered Email MASTER can delete devices',
+          });
+        }
+
+        final deviceId =
+            request.url.pathSegments[1];
+
+        if (deviceId.isEmpty) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Device ID is required',
+          });
+        }
+
+        // Delete only if device belongs to this home.
+        final deleted = database.deleteDevice(
+          deviceId,
+          session.homeId,
+        );
+
+        if (!deleted) {
+          return jsonResponse(404, {
+            'success': false,
+            'message':
+                'Device not found in your home',
+          });
+        }
+
+        print('----------------------------');
+        print('DEVICE DELETED');
+        print('Device ID: $deviceId');
+        print('Home ID: ${session.homeId}');
+        print('----------------------------');
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': 'Device deleted successfully',
         });
       }
 

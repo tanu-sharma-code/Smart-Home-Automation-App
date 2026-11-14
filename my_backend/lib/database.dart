@@ -8,7 +8,7 @@ class AppDatabase {
     db = sqlite3.open('smart_home.db');
 
     // ==========================================
-    // 1. EXISTING PHONE OWNER TABLE
+    // 1. PHONE OWNER TABLE
     // ==========================================
 
     db.execute('''
@@ -19,7 +19,7 @@ class AppDatabase {
     ''');
 
     // ==========================================
-    // 2. EXISTING EMAIL OWNER TABLE
+    // 2. EMAIL OWNER TABLE
     // ==========================================
 
     db.execute('''
@@ -54,10 +54,33 @@ class AppDatabase {
       ON home_members(home_id)
       WHERE role = 'MASTER'
     ''');
+
+    // ==========================================
+    // 5. DEVICES TABLE
+    // ==========================================
+
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS devices (
+        device_id TEXT PRIMARY KEY,
+        home_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        mac TEXT,
+        address TEXT,
+        relay INTEGER NOT NULL DEFAULT 2,
+        connected INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    ''');
+
+    db.execute('''
+      CREATE INDEX IF NOT EXISTS devices_by_home
+      ON devices(home_id)
+    ''');
   }
 
   // ==========================================
-  // EXISTING PHONE OWNER FUNCTIONS
+  // PHONE OWNER FUNCTIONS
   // ==========================================
 
   void registerOwner(String homeId, String phone) {
@@ -95,7 +118,7 @@ class AppDatabase {
   }
 
   // ==========================================
-  // EXISTING EMAIL OWNER FUNCTIONS
+  // EMAIL OWNER FUNCTIONS
   // ==========================================
 
   void registerEmailOwner(String email, String homeId) {
@@ -149,7 +172,7 @@ class AppDatabase {
   }
 
   // ==========================================
-  // REGISTER EXISTING EMAIL AS MASTER
+  // REGISTER EMAIL AS MASTER
   // ==========================================
 
   bool registerMaster(String email) {
@@ -212,7 +235,7 @@ class AppDatabase {
   }
 
   // ==========================================
-  // NEW: INVITE FAMILY MEMBER
+  // INVITE FAMILY MEMBER
   // ==========================================
 
   bool inviteFamilyMember(
@@ -227,7 +250,7 @@ class AppDatabase {
       return false;
     }
 
-    // Step 1: Check that the inviter is an ACTIVE MASTER.
+    // Check ACTIVE MASTER.
     final masterResult = db.select(
       '''
       SELECT home_id
@@ -244,11 +267,9 @@ class AppDatabase {
       return false;
     }
 
-    // Step 2: Get MASTER's existing Home ID.
     final homeId = masterResult.first['home_id'] as String;
 
-    // Step 3: Check if family email already belongs
-    // to any home.
+    // Check existing family member.
     final existingMember = db.select(
       '''
       SELECT email
@@ -263,15 +284,14 @@ class AppDatabase {
       return false;
     }
 
-    // Step 4: Prevent inviting an existing
-    // independently registered email owner.
+    // Check existing independent email owner.
     final existingOwner = getHomeIdByEmail(normalizedFamily);
 
     if (existingOwner != null) {
       return false;
     }
 
-    // Step 5: Save FAMILY member as PENDING.
+    // Save FAMILY member as PENDING.
     final statement = db.prepare('''
       INSERT INTO home_members (
         email,
@@ -289,6 +309,97 @@ class AppDatabase {
       ]);
 
       return true;
+    } finally {
+      statement.close();
+    }
+  }
+
+  // ==========================================
+  // DEVICE FUNCTIONS
+  // ==========================================
+
+  // 1. ADD DEVICE
+
+  void addDevice({
+    required String deviceId,
+    required String homeId,
+    required String name,
+    required String type,
+    String? mac,
+    String? address,
+    int relay = 2,
+    bool connected = false,
+  }) {
+    db.execute(
+      '''
+      INSERT INTO devices (
+        device_id,
+        home_id,
+        name,
+        type,
+        mac,
+        address,
+        relay,
+        connected
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        deviceId,
+        homeId,
+        name,
+        type,
+        mac,
+        address,
+        relay,
+        connected ? 1 : 0,
+      ],
+    );
+  }
+
+  // 2. GET ALL DEVICES OF A HOME
+
+  List<Map<String, Object?>> getDevicesByHome(String homeId) {
+    final result = db.select(
+      '''
+      SELECT
+        device_id,
+        home_id,
+        name,
+        type,
+        mac,
+        address,
+        relay,
+        connected,
+        created_at
+      FROM devices
+      WHERE home_id = ?
+      ORDER BY created_at DESC
+      ''',
+      [homeId],
+    );
+
+    return result
+        .map((row) => Map<String, Object?>.from(row))
+        .toList();
+  }
+
+  // 3. DELETE DEVICE
+
+  bool deleteDevice(String deviceId, String homeId) {
+    final statement = db.prepare(
+      '''
+      DELETE FROM devices
+      WHERE device_id = ? AND home_id = ?
+      ''',
+    );
+
+    try {
+      statement.execute([deviceId, homeId]);
+
+      return db.select(
+        'SELECT changes() AS count',
+      ).first['count'] == 1;
     } finally {
       statement.close();
     }
