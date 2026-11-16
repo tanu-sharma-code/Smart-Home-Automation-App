@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.example.smart_home_app"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

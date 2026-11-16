@@ -7,7 +7,11 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:http/http.dart'as http;
+import 'package:media_store_plus/media_store_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+const Uuid uuid = Uuid();
 
 // Backend URL
 // Android phone connected by USB: run `adb reverse tcp:8080 tcp:8080`.
@@ -16,8 +20,87 @@ String get baseUrl {
   return 'http://192.168.1.26:8080';
 }
 
-void main() {
+// Stores phone-user details and their devices in the app's private folder.
+class UserJsonStorage {
+  static Future<File> _getFile(String phoneNumber) async {
+    final directory = await getApplicationSupportDirectory();
+    final safePhone = phoneNumber.replaceAll(RegExp(r'[^0-9]'), '');
+    return File('${directory.path}/hm_${safePhone}_auto.json');
+  }
+
+  static Future<void> save({
+    required String homeId,
+    required String phoneNumber,
+    required String role,
+    required bool isNewRegistration,
+    required List<Map<String, String>> devices,
+  }) async {
+    if (phoneNumber.isEmpty) return;
+
+    final file = await _getFile(phoneNumber);
+    final userDevices = <String, dynamic>{};
+
+    for (var index = 0; index < devices.length; index++) {
+      final device = devices[index];
+      final deviceNumber = index + 1;
+      final deviceKey = 'device_$deviceNumber';
+     final mac = (device['MAC'] ?? '').trim();
+     final deviceId = (device['id'] ?? '').trim();
+      final roomName = (device['roomName'] ?? device['room'] ?? '').trim();
+      final deviceName =
+          (device['device_name'] ?? device['name'] ?? 'Device $deviceNumber')
+              .trim();
+      final relay1Name =
+          (device['relay1Name'] ?? 'Relay 1').trim();
+      final relay2Name =
+          (device['relay2Name'] ?? 'Relay 2').trim();
+      final relay1On =
+          (device['relay1On'] ?? 'false').toLowerCase() == 'true';
+      final relay2On =
+          (device['relay2On'] ?? 'false').toLowerCase() == 'true';
+
+      userDevices[deviceKey] = <String, dynamic>{
+        'device_id': deviceId,
+        'mac_$deviceNumber': mac,
+        'room_$deviceNumber': roomName,
+        'device_${deviceNumber}_name': deviceName,
+        
+        'relay_count': int.tryParse(device['relay'] ?? '2') ?? 2,
+        'connected': (device['connected'] ?? 'false').toLowerCase() == 'true',
+        'd${deviceNumber}r1': {
+          'd${deviceNumber}r1_name': relay1Name,
+          'd${deviceNumber}r1_Id': 1,
+          'd${deviceNumber}r1_on': relay1On,
+        },
+        'd${deviceNumber}r2': {
+          'd${deviceNumber}r2_name': relay2Name,
+          'd${deviceNumber}r2_Id': 2,
+          'd${deviceNumber}r2_on': relay2On,
+        },
+      };
+    }
+
+    final jsonData = <String, dynamic>{
+      'user_number': phoneNumber.replaceAll(RegExp(r'[^0-9]'), ''),
+      'user_devices': userDevices,
+    };
+
+    await file.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(jsonData),
+      flush: true,
+    );
+    debugPrint('User device JSON saved: ${file.path}');
+  }
+}
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  if (Platform.isAndroid) {
+    await MediaStore.ensureInitialized();
+    MediaStore.appFolder = 'SmartHome';
+  }
+
   runApp(const SmartHomeApp());
 }
 
@@ -685,15 +768,79 @@ class _HomeScreenState extends State<HomeScreen> {
     if (canUseDeviceBackend) {
       await _fetchDevicesFromBackend(showErrors: false);
     }
+
+    // Create the profile JSON for a newly registered phone account.
+    // On later logins this updates an existing file without resetting its date.
+    await _saveDevices();
   }
 
-  Future<void> _saveDevices() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'smart_home_devices_${widget.homeId}',
-      jsonEncode(devices),
+ 
+
+Future<void> _saveDevices() async {
+  final prefs = await SharedPreferences.getInstance();
+
+  final devicesJson = jsonEncode(devices);
+
+  // Save devices in app's private storage.
+  await prefs.setString(
+    'smart_home_devices_${widget.homeId}',
+    devicesJson,
+  );
+
+  // Save a separate JSON file for each phone number.
+  if (Platform.isAndroid && widget.method == OtpMethod.phone) {
+    try {
+      final tempDirectory = await getTemporaryDirectory();
+
+      final phoneNumber = widget.identity;
+      final safePhone = phoneNumber.replaceAll(
+        RegExp(r'[^0-9]'),
+        '',
+      );
+
+      final jsonData = {
+        'phoneNumber': phoneNumber,
+        'devices': devices,
+      };
+
+      final tempFile = File(
+        '${tempDirectory.path}/hm_$safePhone.json',
+      );
+
+      await tempFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(jsonData),
+        flush: true,
+      );
+
+      final saveInfo = await MediaStore().saveFile(
+        tempFilePath: tempFile.path,
+        dirType: DirType.download,
+        dirName: DirName.download,
+        relativePath: 'SmartHome',
+      );
+
+      if (saveInfo != null && saveInfo.isSuccessful) {
+        debugPrint('Public JSON saved: ${saveInfo.name}');
+      } else {
+        debugPrint('Public JSON save failed');
+      }
+    } catch (e) {
+      debugPrint('Public JSON error: $e');
+    }
+  }
+
+  // Keep existing private user JSON storage in sync.
+  if (widget.method == OtpMethod.phone) {
+    await UserJsonStorage.save(
+      homeId: widget.homeId,
+      phoneNumber: widget.identity,
+      role: widget.role,
+      isNewRegistration: widget.registered,
+      devices: devices,
     );
   }
+}
+
 
   Future<void> _fetchDevicesFromBackend({bool showErrors = true}) async {
     if (!canUseDeviceBackend) return;
@@ -1162,7 +1309,97 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
     super.initState();
     relay1Name = widget.device['relay1Name'] ?? 'Relay 1';
     relay2Name = widget.device['relay2Name'] ?? 'Relay 2';
+    relay1On = widget.device['relay1On'] == 'true';
+    relay2On = widget.device['relay2On'] == 'true';
   }
+
+ 
+Future<void> editDeviceDetails() async {
+  var newName =
+      widget.device['device_name'] ?? widget.device['name'] ?? '';
+
+  var newRoom = widget.device['roomName'] ?? '';
+
+  final result = await showDialog<Map<String, String>>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF17143D),
+        title: const Text(
+          'Edit Device Details',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              initialValue: newName,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                labelText: 'Device Name',
+              ),
+              onChanged: (value) {
+                newName = value;
+              },
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              initialValue: newRoom,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                labelText: 'Room Name',
+              ),
+              onChanged: (value) {
+                newRoom = value;
+              },
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+            },
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final name = newName.trim();
+              final room = newRoom.trim();
+
+              if (name.isEmpty || room.isEmpty) return;
+
+              Navigator.of(dialogContext).pop({
+                'name': name,
+                'roomName': room,
+              });
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      );
+    },
+  );
+
+  if (result == null || !mounted) return;
+
+  setState(() {
+    widget.device['name'] = result['name']!;
+    widget.device['device_name'] = result['name']!;
+    widget.device['roomName'] = result['roomName']!;
+  });
+
+  widget.onDeviceUpdated(
+    Map<String, String>.from(widget.device),
+  );
+
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content: Text('Device details updated in JSON.'),
+    ),
+  );
+}
+
 
   Future<void> renameRelay({required int relayNumber}) async {
   String newName = relayNumber == 1 ? relay1Name : relay2Name;
@@ -1328,6 +1565,13 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
         backgroundColor: const Color(0xFF17143D),
         foregroundColor: Colors.white,
         elevation: 0,
+        actions: [
+          IconButton(
+            tooltip: 'Edit device and room name',
+            onPressed: editDeviceDetails,
+            icon: const Icon(Icons.edit_outlined),
+          ),
+        ],
       ),
       body: SafeArea(
         child: ListView(
@@ -1343,6 +1587,8 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
             ),
             const SizedBox(height: 24),
             detailRow('Device Name', deviceName, Icons.devices),
+            if ((widget.device['roomName'] ?? '').isNotEmpty)
+              detailRow('Room Name', widget.device['roomName']!, Icons.meeting_room_outlined),
             detailRow('MAC Address', macAddress, Icons.bluetooth),
             detailRow('Connection Type',
                 widget.device['type'] ?? 'Not available', Icons.cable),
@@ -1357,13 +1603,25 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
             relayCard(
               title: relay1Name,
               isOn: relay1On,
-              onChanged: (value) => setState(() => relay1On = value),
+              onChanged: (value) {
+                setState(() {
+                  relay1On = value;
+                  widget.device['relay1On'] = value.toString();
+                });
+                widget.onDeviceUpdated(Map<String, String>.from(widget.device));
+              },
               onRename: () => renameRelay(relayNumber: 1),
             ),
             relayCard(
               title: relay2Name,
               isOn: relay2On,
-              onChanged: (value) => setState(() => relay2On = value),
+              onChanged: (value) {
+                setState(() {
+                  relay2On = value;
+                  widget.device['relay2On'] = value.toString();
+                });
+                widget.onDeviceUpdated(Map<String, String>.from(widget.device));
+              },
               onRename: () => renameRelay(relayNumber: 2),
             ),
             const SizedBox(height: 8),
@@ -1390,6 +1648,7 @@ class ConfigurePage extends StatefulWidget {
 
 class _ConfigurePageState extends State<ConfigurePage> {
   final TextEditingController nameController = TextEditingController();
+  final TextEditingController roomController = TextEditingController();
   final FlutterClassicBluetooth classicBluetooth = FlutterClassicBluetooth();
 
   String selectedType = 'Bluetooth BLE';
@@ -1399,10 +1658,15 @@ class _ConfigurePageState extends State<ConfigurePage> {
   BtcConnection? classicConnection;
   List<BtcDevice> classicResults = [];
   String? selectedBleAddress;
+  final List<Map<String, dynamic>> wifiResults = [];
+  String? selectedWiFiAddress;
+  int? selectedWiFiPort;
+  bool isConnectingWiFi = false;
 
   @override
   void dispose() {
     nameController.dispose();
+    roomController.dispose();
     super.dispose();
   }
 
@@ -1415,10 +1679,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
 
   Future<void> scanForDevices() async {
     if (selectedType == 'Wi-Fi') {
-      showMessage(
-        'Wi-Fi discovery needs a supported device protocol. '
-        'You can add a Wi-Fi device by entering its name for now.',
-      );
+      await scanWiFiDevices();
       return;
     }
 
@@ -1517,74 +1778,273 @@ class _ConfigurePageState extends State<ConfigurePage> {
     }
   }
 
-  Future<void> connectClassicDevice(BtcDevice device, String name) async {
-    if (!Platform.isAndroid) {
-      showMessage(
-        'Bluetooth Classic connection is not supported on iPhone.',
-      );
-      return;
-    }
+ 
 
-    if (isConnectingClassic) return;
-
-    final address = device.address.trim();
-    if (address.isEmpty) {
-      showMessage('This Classic device has no Bluetooth address.');
-      return;
-    }
-
-    if (connectedClassicAddress == address && classicConnection != null) {
-      showMessage('Already connected to $name. Tap Save Device to continue.');
-      return;
-    }
-
-    setState(() => isConnectingClassic = true);
+  Future<void> scanWiFiDevices() async {
+    if (isScanning) return;
+    setState(() {
+      isScanning = true;
+      wifiResults.clear();
+      selectedWiFiAddress = null;
+      selectedWiFiPort = null;
+    });
     try {
-      final permissionStatus = await classicBluetooth.requestPermissions();
-      if (permissionStatus != BtcPermissionStatus.granted &&
-          permissionStatus != BtcPermissionStatus.notRequired) {
-        showMessage('Bluetooth permission is required to connect.');
-        return;
-      }
-
-      final enabled = await classicBluetooth.isEnabled();
-      if (!enabled) {
-        showMessage('Turn on Bluetooth and try connecting again.');
-        return;
-      }
-
-      showMessage('Connecting to $name...');
-      final connection = await classicBluetooth.connect(
-        address: address,
-        timeout: const Duration(seconds: 15),
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+        includeLinkLocal: false,
       );
+      bool privateIp(String ip) =>
+          ip.startsWith('192.168.') || ip.startsWith('10.') ||
+          RegExp(r'^172\.(1[6-9]|2[0-9]|3[0-1])\.').hasMatch(ip);
 
-      if (!mounted) {
-        await connection.finish();
+      String? localIp;
+      for (final network in interfaces) {
+        if (!network.name.toLowerCase().contains('wlan') &&
+            !network.name.toLowerCase().contains('wifi')) continue;
+        for (final address in network.addresses) {
+          if (privateIp(address.address)) {
+            localIp = address.address;
+            break;
+          }
+        }
+        if (localIp != null) break;
+      }
+      if (localIp == null) {
+        for (final network in interfaces) {
+          for (final address in network.addresses) {
+            if (privateIp(address.address)) {
+              localIp = address.address;
+              break;
+            }
+          }
+          if (localIp != null) break;
+        }
+      }
+      if (localIp == null) {
+        showMessage('Phone Wi-Fi network nahi mila. Wi-Fi connect karke try karo.');
         return;
       }
+      final parts = localIp.split('.');
+      if (parts.length != 4) {
+        showMessage('Wi-Fi network address read nahi ho saka.');
+        return;
+      }
+      final subnet = '${parts[0]}.${parts[1]}.${parts[2]}';
+      const ports = <int>[80, 443, 8080, 8000, 5000, 1883, 8883, 554, 22, 23, 445, 1400, 3000];
 
-      setState(() {
-        classicConnection = connection;
-        connectedClassicAddress = address;
-        nameController.text = name;
-      });
-      showMessage('Connected to $name successfully. Tap Save Device.');
-    } on BtcException catch (error) {
-      showMessage('Could not connect. Pair the device in Android Bluetooth settings, then try again.');
-      debugPrint('Classic Bluetooth connection error: ${error.message}');
+      Future<int?> scanHost(String ip) async {
+        final attempts = ports.map((port) async {
+          Socket? socket;
+          try {
+            socket = await Socket.connect(ip, port,
+                timeout: const Duration(milliseconds: 600));
+            return port;
+          } catch (_) {
+            return null;
+          } finally {
+            socket?.destroy();
+          }
+        });
+        final values = await Future.wait(attempts);
+        for (final value in values) {
+          if (value != null) return value;
+        }
+        return null;
+      }
+
+      final found = <Map<String, dynamic>>[];
+      final hosts = <String>[
+        for (var n = 1; n <= 254; n++)
+          if ('$subnet.$n' != localIp) '$subnet.$n',
+      ];
+      for (var start = 0; start < hosts.length; start += 20) {
+        final end = (start + 20 < hosts.length) ? start + 20 : hosts.length;
+        final results = await Future.wait(hosts.sublist(start, end).map((ip) async {
+          final port = await scanHost(ip);
+          if (port == null) return null;
+          return <String, dynamic>{'name': 'Wi-Fi Device', 'ip': ip, 'port': port};
+        }));
+        for (final item in results) {
+          if (item != null) found.add(item);
+        }
+        if (mounted) {
+          setState(() {
+            wifiResults
+              ..clear()
+              ..addAll(found);
+          });
+        }
+      }
+      if (!mounted) return;
+      showMessage(found.isEmpty
+          ? 'Koi responding Wi-Fi device nahi mila.'
+          : '${found.length} network device(s) mile. Kisi device par tap karke connect karo.');
     } catch (error) {
-      showMessage('Classic Bluetooth connection failed. Check pairing and try again.');
-      debugPrint('Classic Bluetooth connection error: $error');
+      showMessage('Wi-Fi scan nahi ho saka. Phone ka Wi-Fi check karo.');
+      debugPrint('Wi-Fi scan error: $error');
     } finally {
-      if (mounted) setState(() => isConnectingClassic = false);
+      if (mounted) setState(() => isScanning = false);
     }
   }
 
+  Future<void> connectWiFiDevice(Map<String, dynamic> device) async {
+    if (isConnectingWiFi) return;
+    final ip = device['ip']?.toString() ?? '';
+    final port = device['port'] as int?;
+    if (ip.isEmpty || port == null) {
+      showMessage('Device ka network address nahi mila.');
+      return;
+    }
+    setState(() => isConnectingWiFi = true);
+    Socket? socket;
+    try {
+      socket = await Socket.connect(ip, port, timeout: const Duration(seconds: 4));
+      if (!mounted) return;
+      setState(() {
+        selectedWiFiAddress = ip;
+        selectedWiFiPort = port;
+        nameController.text = 'Wi-Fi Device ($ip)';
+      });
+      showMessage('Device reachable hai! Ab Save Device dabao.');
+    } catch (error) {
+      showMessage('Is device se connection nahi ho saka.');
+      debugPrint('Wi-Fi connect error ($ip:$port): $error');
+    } finally {
+      socket?.destroy();
+      if (mounted) setState(() => isConnectingWiFi = false);
+    }
+  }
+
+  Widget buildWiFiResults() {
+    if (wifiResults.isEmpty) {
+      return const Center(
+        child: Text(
+          'Scan karne ke baad same Wi-Fi network par milne wale devices yahan dikhenge.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xFFC7C9E8)),
+        ),
+      );
+    }
+    return ListView.builder(
+      itemCount: wifiResults.length,
+      itemBuilder: (context, index) {
+        final device = wifiResults[index];
+        final ip = device['ip'] as String;
+        final port = device['port'] as int;
+        final selected = selectedWiFiAddress == ip && selectedWiFiPort == port;
+        return Card(
+          color: const Color(0xFF17143D),
+          child: ListTile(
+            leading: const Icon(Icons.wifi, color: Color(0xFFC4B5FD)),
+            title: const Text('Wi-Fi Device'),
+            subtitle: Text('$ip • Port $port'),
+            trailing: selected
+                ? const Icon(Icons.check_circle, color: Colors.greenAccent)
+                : isConnectingWiFi
+                    ? const SizedBox(width: 20, height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.link, color: Color(0xFFC4B5FD)),
+            onTap: isConnectingWiFi ? null : () => connectWiFiDevice(device),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> connectClassicDevice(BtcDevice device, String name) async {
+  if (!Platform.isAndroid) {
+    showMessage('Bluetooth Classic is not supported on iPhone.');
+    return;
+  }
+
+  if (isConnectingClassic) return;
+
+  final address = device.address.trim();
+
+  if (address.isEmpty) {
+    showMessage('Bluetooth device address not found.');
+    return;
+  }
+
+  if (connectedClassicAddress == address && classicConnection != null) {
+    showMessage('Already connected to $name.');
+    return;
+  }
+
+  setState(() {
+    isConnectingClassic = true;
+  });
+
+  try {
+    final permissionStatus =
+        await classicBluetooth.requestPermissions();
+
+    if (permissionStatus != BtcPermissionStatus.granted &&
+        permissionStatus != BtcPermissionStatus.notRequired) {
+      showMessage('Bluetooth permission is required.');
+      return;
+    }
+
+    if (!await classicBluetooth.isEnabled()) {
+      showMessage('Please turn on Bluetooth.');
+      return;
+    }
+
+    showMessage('Connecting to $name...');
+
+    BtcConnection connection;
+
+    try {
+      connection = await classicBluetooth.connect(
+        address: address,
+        secure: false,
+        timeout: const Duration(seconds: 20),
+      );
+    } catch (firstError) {
+      debugPrint('Insecure connection failed: $firstError');
+
+      connection = await classicBluetooth.connect(
+        address: address,
+        secure: true,
+        timeout: const Duration(seconds: 20),
+      );
+    }
+
+    if (!mounted) {
+      await connection.finish();
+      return;
+    }
+
+    setState(() {
+      classicConnection = connection;
+      connectedClassicAddress = address;
+      nameController.text = name;
+    });
+
+    showMessage('Connected to $name successfully! Tap Save Device.');
+  } catch (error) {
+    showMessage('Bluetooth connection failed: $error');
+    debugPrint('FULL CLASSIC ERROR: $error');
+  } finally {
+    if (mounted) {
+      setState(() {
+        isConnectingClassic = false;
+      });
+    }
+  }
+}
+
+
   void saveDevice() {
     final name = nameController.text.trim();
+    final roomName = roomController.text.trim();
     if (name.isEmpty) {
       showMessage('Please enter a device name.');
+      return;
+    }
+    if (roomName.isEmpty) {
+      showMessage('Please enter a room name.');
       return;
     }
 
@@ -1598,6 +2058,12 @@ class _ConfigurePageState extends State<ConfigurePage> {
       return;
     }
 
+    if (selectedType == 'Wi-Fi' &&
+        (selectedWiFiAddress == null || selectedWiFiPort == null)) {
+      showMessage('Pehle list mein se Wi-Fi device par tap karke connect karo.');
+      return;
+    }
+
     final macAddress = selectedType == 'Bluetooth Classic'
         ? (connectedClassicAddress ?? '')
         : selectedType == 'Bluetooth BLE'
@@ -1605,12 +2071,18 @@ class _ConfigurePageState extends State<ConfigurePage> {
             : '';
 
     Navigator.of(context).pop<Map<String, String>>({
+      'id': uuid.v4(),
       'name': name,
-      'device_name': name,
       'type': selectedType,
+      'device_name': name,
+      'roomName': roomName,
+      
       'MAC': macAddress,
       'relay': '2',
-      if (macAddress.isNotEmpty) 'address': macAddress,
+      if (selectedType == 'Wi-Fi') 'address': selectedWiFiAddress!,
+      if (selectedType == 'Wi-Fi') 'port': selectedWiFiPort!.toString(),
+      if (selectedType == 'Wi-Fi') 'connected': 'true',
+      
       if (selectedType == 'Bluetooth Classic') 'connected': 'true',
     });
   }
@@ -1771,6 +2243,26 @@ class _ConfigurePageState extends State<ConfigurePage> {
                   ),
                 ),
               ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: roomController,
+                style: const TextStyle(color: Colors.white),
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                  labelText: 'Room Name',
+                  hintText: 'e.g. Bedroom, Kitchen',
+                  prefixIcon: const Icon(Icons.meeting_room_outlined),
+                  filled: true,
+                  fillColor: const Color(0x5919183C),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    borderSide: const BorderSide(color: Color(0xFF49477E)),
+                  ),
+                ),
+              ),
               const SizedBox(height: 20),
               DropdownButtonFormField<String>(
                 initialValue: selectedType,
@@ -1834,14 +2326,8 @@ class _ConfigurePageState extends State<ConfigurePage> {
                 child: switch (selectedType) {
                   'Bluetooth BLE' => buildBleResults(),
                   'Bluetooth Classic' => buildClassicResults(),
-                  _ => const Center(
-                      child: Text(
-                        'Wi-Fi discovery will be added separately.\n'
-                        'You can enter a device name and save it for now.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Color(0xFFC7C9E8)),
-                      ),
-                    ),
+                  'Wi-Fi' => buildWiFiResults(),
+                  _ => const SizedBox.shrink(),
                 },
               ),
               ElevatedButton.icon(
@@ -2025,3 +2511,5 @@ class RoofPainter extends CustomPainter {
     return false;
   }
 }
+
+
