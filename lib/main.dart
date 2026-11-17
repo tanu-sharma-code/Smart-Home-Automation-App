@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -709,38 +710,60 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final List<Map<String, String>> devices = [];
+  Timer? deviceSyncTimer;
 
   @override
-  void initState() {
-    super.initState();
-    // Load previously saved devices as soon as Home Screen opens.
-    _loadDevices();
+ @override
+void initState() {
+  super.initState();
+
+  _loadDevices();
+
+  if (canUseDeviceBackend) {
+    deviceSyncTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (timer) {
+        _fetchDevicesFromBackend(showErrors: false);
+      },
+    );
   }
+}
   bool isLoadingDevices = false;
 
   // Current backend device APIs are enabled only for Email MASTER accounts.
-  bool get canUseDeviceBackend =>
-      widget.method == OtpMethod.email &&
-      widget.role.toUpperCase() == 'MASTER';
+ // Email MASTER and Phone OWNER both can use device backend.
+bool get canUseDeviceBackend {
+  final role = widget.role.toUpperCase();
+
+  return (widget.method == OtpMethod.phone &&
+          role == 'PHONE_OWNER') ||
+      (widget.method == OtpMethod.email &&
+          role == 'MASTER');
+}
 
   Map<String, String> _deviceFromBackend(Map<String, dynamic> item) {
-    final name = (item['name'] ?? item['device_name'] ?? '').toString();
-    final mac = (item['mac'] ?? item['MAC'] ?? item['address'] ?? '').toString();
+  final name = (item['name'] ?? item['device_name'] ?? '').toString();
+  final mac = (item['mac'] ?? item['MAC'] ?? item['address'] ?? '').toString();
 
-    return {
-      'deviceId': (item['deviceId'] ?? item['id'] ?? '').toString(),
-      'name': name,
-      'device_name': name,
-      'type': (item['type'] ?? 'Device').toString(),
-      'MAC': mac,
-      'address': (item['address'] ?? mac).toString(),
-      'relay': (item['relay'] ?? 2).toString(),
-      'connected': item['connected'] == true ||
-              item['connected'].toString().toLowerCase() == 'true'
-          ? 'true'
-          : 'false',
-    };
-  }
+  return {
+    'deviceId': (item['deviceId'] ?? item['id'] ?? '').toString(),
+    'name': name,
+    'device_name': name,
+    'type': (item['type'] ?? 'Device').toString(),
+    'MAC': mac,
+    'address': (item['address'] ?? mac).toString(),
+    'relay': (item['relay'] ?? 2).toString(),
+    'connected': item['connected'] == true ||
+            item['connected'].toString().toLowerCase() == 'true'
+        ? 'true'
+        : 'false',
+    'roomName': (item['roomName'] ?? '').toString(),
+    'relay1Name': (item['relay1Name'] ?? 'Relay 1').toString(),
+    'relay2Name': (item['relay2Name'] ?? 'Relay 2').toString(),
+    'relay1State': item['relay1State'] == true ? 'true' : 'false',
+    'relay2State': item['relay2State'] == true ? 'true' : 'false',
+  };
+}
 
   Future<void> _loadDevices() async {
     // Load the local copy first so the screen can show saved device details
@@ -870,25 +893,7 @@ Future<void> _saveDevices() async {
               .toList();
 
           // Keep locally saved relay labels when the same backend device exists.
-          for (final serverDevice in serverDevices) {
-            final id = serverDevice['deviceId'];
-            final oldDevice = devices.cast<Map<String, String>?>().firstWhere(
-                  (item) =>
-                      item != null &&
-                      item['deviceId'] == id &&
-                      id != null &&
-                      id.isNotEmpty,
-                  orElse: () => null,
-                );
-            if (oldDevice != null) {
-              if (oldDevice['relay1Name'] != null) {
-                serverDevice['relay1Name'] = oldDevice['relay1Name']!;
-              }
-              if (oldDevice['relay2Name'] != null) {
-                serverDevice['relay2Name'] = oldDevice['relay2Name']!;
-              }
-            }
-          }
+          
 
           if (!mounted) return;
           setState(() {
@@ -914,6 +919,48 @@ Future<void> _saveDevices() async {
       debugPrint('Load devices error: $error');
     } finally {
       if (mounted) setState(() => isLoadingDevices = false);
+    }
+  }
+  Future<Map<String, String>?> _fetchSingleDeviceFromBackend(
+    String deviceId,
+  ) async {
+    if (!canUseDeviceBackend) return null;
+
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/devices'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 20));
+
+      if (response.statusCode != 200) return null;
+
+      final decoded = jsonDecode(response.body);
+
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final rawDevices = decoded['devices'];
+
+      if (rawDevices is! List) return null;
+
+      for (final item in rawDevices) {
+        if (item is Map) {
+          final device = _deviceFromBackend(
+            Map<String, dynamic>.from(item),
+          );
+
+          if (device['deviceId'] == deviceId) {
+            return device;
+          }
+        }
+      }
+
+      return null;
+    } catch (error) {
+      debugPrint('Single device sync error: $error');
+      return null;
     }
   }
 
@@ -1232,19 +1279,58 @@ Future<void> _saveDevices() async {
                                     MaterialPageRoute(
                                       builder: (_) => DeviceDetailsPage(
                                         device: Map<String, String>.from(device),
-                                        onDeviceUpdated: (updatedDevice) async {
-                                          final deviceIndex = devices.indexOf(device);
-                                          if (deviceIndex == -1) return;
-                                          setState(() {
-                                            devices[deviceIndex] = updatedDevice;
-                                          });
-                                          await _saveDevices();
-                                        },
+                                          fetchDeviceFromBackend: _fetchSingleDeviceFromBackend,
+                                       onDeviceUpdated: (updatedDevice) async {
+  final deviceIndex = devices.indexWhere(
+    (item) => item['deviceId'] == updatedDevice['deviceId'],
+  );
+
+  if (deviceIndex == -1) return;
+
+  setState(() {
+    devices[deviceIndex] = updatedDevice;
+  });
+
+  await _saveDevices();
+
+  if (!canUseDeviceBackend) return;
+
+  try {
+    final deviceId = updatedDevice['deviceId'];
+
+    if (deviceId == null || deviceId.isEmpty) return;
+
+    final response = await http.put(
+      Uri.parse('$baseUrl/devices/$deviceId'),
+      headers: {
+        'Authorization': 'Bearer ${widget.token}',
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'name': updatedDevice['name'] ?? '',
+        'roomName': updatedDevice['roomName'] ?? '',
+        'relay1Name': updatedDevice['relay1Name'] ?? 'Relay 1',
+        'relay2Name': updatedDevice['relay2Name'] ?? 'Relay 2',
+        'relay1State': updatedDevice['relay1State'] == 'true',
+        'relay2State': updatedDevice['relay2State'] == 'true',
+      }),
+    ).timeout(const Duration(seconds: 20));
+
+    if (response.statusCode != 200) {
+      debugPrint(
+        'Update device failed: ${response.statusCode} ${response.body}',
+      );
+    }
+  } catch (error) {
+    
+    debugPrint('Update device error: $error');
+  }
+},
                                       ),
                                     ),
                                   );
                                 },
-                                trailing: IconButton(
+trailing: IconButton(
                                   tooltip: 'Remove device',
                                   icon: const Icon(
                                     Icons.delete_outline,
@@ -1280,17 +1366,25 @@ Future<void> _saveDevices() async {
       ),
     );
   }
+   @override
+  void dispose() {
+    deviceSyncTimer?.cancel();
+    super.dispose();
+  }
 }
 
 // DEVICE DETAILS PAGE
 class DeviceDetailsPage extends StatefulWidget {
   final Map<String, String> device;
   final ValueChanged<Map<String, String>> onDeviceUpdated;
+final Future<Map<String, String>?> Function(String deviceId)?
+    fetchDeviceFromBackend;
 
   const DeviceDetailsPage({
     super.key,
     required this.device,
     required this.onDeviceUpdated,
+        this.fetchDeviceFromBackend,
   });
 
   @override
@@ -1298,22 +1392,72 @@ class DeviceDetailsPage extends StatefulWidget {
 }
 
 class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
+  Timer? deviceDetailsSyncTimer;
+bool isSyncingDeviceDetails = false;
   bool relay1On = false;
   bool relay2On = false;
 
   late String relay1Name;
   late String relay2Name;
 
-  @override
-  void initState() {
-    super.initState();
-    relay1Name = widget.device['relay1Name'] ?? 'Relay 1';
-    relay2Name = widget.device['relay2Name'] ?? 'Relay 2';
-    relay1On = widget.device['relay1On'] == 'true';
-    relay2On = widget.device['relay2On'] == 'true';
-  }
+ @override
+void initState() {
+  super.initState();
 
- 
+  relay1Name = widget.device['relay1Name'] ?? 'Relay 1';
+  relay2Name = widget.device['relay2Name'] ?? 'Relay 2';
+
+  relay1On = (widget.device['relay1State'] ??
+          widget.device['relay1On'] ??
+          'false') == 'true';
+
+  relay2On = (widget.device['relay2State'] ??
+          widget.device['relay2On'] ??
+          'false') == 'true';
+
+          if (widget.fetchDeviceFromBackend != null) {
+    _syncDeviceDetails();
+
+    deviceDetailsSyncTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (timer) {
+        _syncDeviceDetails();
+      },
+    );
+  }
+}
+  Future<void> _syncDeviceDetails() async {
+    if (isSyncingDeviceDetails || !mounted) return;
+
+    final fetchDevice = widget.fetchDeviceFromBackend;
+    final deviceId = widget.device['deviceId'];
+
+    if (fetchDevice == null || deviceId == null || deviceId.isEmpty) {
+      return;
+    }
+
+    isSyncingDeviceDetails = true;
+
+    try {
+      final latestDevice = await fetchDevice(deviceId);
+
+      if (!mounted || latestDevice == null) return;
+
+      setState(() {
+        widget.device.addAll(latestDevice);
+
+        relay1Name = latestDevice['relay1Name'] ?? relay1Name;
+        relay2Name = latestDevice['relay2Name'] ?? relay2Name;
+
+        relay1On = latestDevice['relay1State'] == 'true';
+        relay2On = latestDevice['relay2State'] == 'true';
+      });
+    } catch (error) {
+      debugPrint('Device details sync error: $error');
+    } finally {
+      isSyncingDeviceDetails = false;
+    }
+  } 
 Future<void> editDeviceDetails() async {
   var newName =
       widget.device['device_name'] ?? widget.device['name'] ?? '';
@@ -1550,7 +1694,11 @@ Future<void> editDeviceDetails() async {
       ),
     );
   }
-
+  @override
+  void dispose() {
+    deviceDetailsSyncTimer?.cancel();
+    super.dispose();
+  }
   @override
   Widget build(BuildContext context) {
     final deviceName =
@@ -1587,8 +1735,11 @@ Future<void> editDeviceDetails() async {
             ),
             const SizedBox(height: 24),
             detailRow('Device Name', deviceName, Icons.devices),
-            if ((widget.device['roomName'] ?? '').isNotEmpty)
-              detailRow('Room Name', widget.device['roomName']!, Icons.meeting_room_outlined),
+            detailRow(
+  'Room Name',
+  widget.device['roomName'] ?? '',
+  Icons.meeting_room_outlined,
+),
             detailRow('MAC Address', macAddress, Icons.bluetooth),
             detailRow('Connection Type',
                 widget.device['type'] ?? 'Not available', Icons.cable),
@@ -1613,6 +1764,7 @@ Future<void> editDeviceDetails() async {
               onRename: () => renameRelay(relayNumber: 1),
             ),
             relayCard(
+
               title: relay2Name,
               isOn: relay2On,
               onChanged: (value) {
@@ -1654,6 +1806,8 @@ class _ConfigurePageState extends State<ConfigurePage> {
   String selectedType = 'Bluetooth BLE';
   bool isScanning = false;
   bool isConnectingClassic = false;
+  bool isConnectingBle = false;
+  BluetoothDevice? connectedBleDevice;
   String? connectedClassicAddress;
   BtcConnection? classicConnection;
   List<BtcDevice> classicResults = [];
@@ -1801,7 +1955,9 @@ class _ConfigurePageState extends State<ConfigurePage> {
       String? localIp;
       for (final network in interfaces) {
         if (!network.name.toLowerCase().contains('wlan') &&
-            !network.name.toLowerCase().contains('wifi')) continue;
+            !network.name.toLowerCase().contains('wifi')) {
+          continue;
+        }
         for (final address in network.addresses) {
           if (privateIp(address.address)) {
             localIp = address.address;
@@ -2036,6 +2192,65 @@ class _ConfigurePageState extends State<ConfigurePage> {
 }
 
 
+  Future<void> connectBleDevice(BluetoothDevice device, String name) async {
+    if (isConnectingBle) return;
+
+    final address = device.remoteId.str;
+    if (connectedBleDevice?.remoteId.str == address) {
+      showMessage('Already connected to $name.');
+      return;
+    }
+
+    setState(() => isConnectingBle = true);
+    try {
+      if (!await FlutterBluePlus.isSupported) {
+        showMessage('This phone does not support Bluetooth Low Energy.');
+        return;
+      }
+
+      final adapterState = await FlutterBluePlus.adapterState.first;
+      if (adapterState != BluetoothAdapterState.on) {
+        showMessage('Please turn on Bluetooth and try again.');
+        return;
+      }
+
+      showMessage('Connecting to $name...');
+      await device.connect(
+        license: License.nonprofit,
+        timeout: const Duration(seconds: 20),
+      );
+
+      // Discover the device's GATT services after connecting. Some devices
+      // may connect successfully but expose no readable/writable services.
+      var serviceCount = 0;
+      try {
+        final services = await device.discoverServices();
+        serviceCount = services.length;
+      } catch (serviceError) {
+        debugPrint('BLE service discovery error: $serviceError');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        connectedBleDevice = device;
+        selectedBleAddress = address;
+        nameController.text = name;
+      });
+
+      showMessage(
+        serviceCount > 0
+            ? 'Connected to $name! $serviceCount service(s) found. Tap Save Device.'
+            : 'Connected to $name! No GATT services were reported. Tap Save Device.',
+      );
+    } catch (error) {
+      debugPrint('FULL BLE CONNECTION ERROR ($address): $error');
+      showMessage('BLE connection failed: $error');
+    } finally {
+      if (mounted) setState(() => isConnectingBle = false);
+    }
+  }
+
+
   void saveDevice() {
     final name = nameController.text.trim();
     final roomName = roomController.text.trim();
@@ -2055,6 +2270,12 @@ class _ConfigurePageState extends State<ConfigurePage> {
 
     if (selectedType == 'Bluetooth Classic' && classicConnection == null) {
       showMessage('Please scan and connect to a Classic device before saving.');
+      return;
+    }
+
+    if (selectedType == 'Bluetooth BLE' &&
+        (connectedBleDevice == null || selectedBleAddress == null)) {
+      showMessage('Please tap a BLE device and connect before saving.');
       return;
     }
 
@@ -2084,6 +2305,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
       if (selectedType == 'Wi-Fi') 'connected': 'true',
       
       if (selectedType == 'Bluetooth Classic') 'connected': 'true',
+      if (selectedType == 'Bluetooth BLE') 'connected': 'true',
     });
   }
 
@@ -2117,11 +2339,19 @@ class _ConfigurePageState extends State<ConfigurePage> {
                 subtitle: Text(
                   '${result.device.remoteId.str} • Signal ${result.rssi} dBm',
                 ),
-                onTap: () {
-                  nameController.text = displayName;
-                  selectedBleAddress = result.device.remoteId.str;
-                  showMessage('BLE device selected. Tap Save Device to add it.');
-                },
+                onTap: isConnectingBle
+                    ? null
+                    : () => connectBleDevice(result.device, displayName),
+                trailing: connectedBleDevice?.remoteId.str ==
+                        result.device.remoteId.str
+                    ? const Icon(Icons.check_circle, color: Colors.greenAccent)
+                    : isConnectingBle
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.link, color: Color(0xFFC4B5FD)),
               ),
             );
           },

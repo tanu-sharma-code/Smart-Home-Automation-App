@@ -59,19 +59,27 @@ class AppDatabase {
     // 5. DEVICES TABLE
     // ==========================================
 
-    db.execute('''
-      CREATE TABLE IF NOT EXISTS devices (
-        device_id TEXT PRIMARY KEY,
-        home_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        type TEXT NOT NULL,
-        mac TEXT,
-        address TEXT,
-        relay INTEGER NOT NULL DEFAULT 2,
-        connected INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-      )
-    ''');
+   db.execute('''
+  CREATE TABLE IF NOT EXISTS devices (
+    device_id TEXT PRIMARY KEY,
+    home_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    mac TEXT,
+    address TEXT,
+    relay INTEGER NOT NULL DEFAULT 2,
+    connected INTEGER NOT NULL DEFAULT 0,
+    room_name TEXT NOT NULL DEFAULT '',
+    relay1_name TEXT NOT NULL DEFAULT 'Relay 1',
+    relay2_name TEXT NOT NULL DEFAULT 'Relay 2',
+    relay1_state INTEGER NOT NULL DEFAULT 0,
+    relay2_state INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+''');
+  _addMissingDeviceColumns();
+
+
 
     db.execute('''
       CREATE INDEX IF NOT EXISTS devices_by_home
@@ -320,69 +328,89 @@ class AppDatabase {
 
   // 1. ADD DEVICE
 
-  void addDevice({
-    required String deviceId,
-    required String homeId,
-    required String name,
-    required String type,
-    String? mac,
-    String? address,
-    int relay = 2,
-    bool connected = false,
-  }) {
-    db.execute(
-      '''
-      INSERT INTO devices (
-        device_id,
-        home_id,
-        name,
-        type,
-        mac,
-        address,
-        relay,
-        connected
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ''',
-      [
-        deviceId,
-        homeId,
-        name,
-        type,
-        mac,
-        address,
-        relay,
-        connected ? 1 : 0,
-      ],
-    );
-  }
+ void addDevice({
+  required String deviceId,
+  required String homeId,
+  required String name,
+  required String type,
+  String? mac,
+  String? address,
+  int relay = 2,
+  bool connected = false,
+  String roomName = '',
+  String relay1Name = 'Relay 1',
+  String relay2Name = 'Relay 2',
+  bool relay1State = false,
+  bool relay2State = false,
+}) {
+  db.execute(
+    '''
+    INSERT INTO devices (
+      device_id,
+      home_id,
+      name,
+      type,
+      mac,
+      address,
+      relay,
+      connected,
+      room_name,
+      relay1_name,
+      relay2_name,
+      relay1_state,
+      relay2_state
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''',
+    [
+      deviceId,
+      homeId,
+      name,
+      type,
+      mac,
+      address,
+      relay,
+      connected ? 1 : 0,
+      roomName,
+      relay1Name,
+      relay2Name,
+      relay1State ? 1 : 0,
+      relay2State ? 1 : 0,
+    ],
+  );
+}
 
   // 2. GET ALL DEVICES OF A HOME
 
   List<Map<String, Object?>> getDevicesByHome(String homeId) {
-    final result = db.select(
-      '''
-      SELECT
-        device_id,
-        home_id,
-        name,
-        type,
-        mac,
-        address,
-        relay,
-        connected,
-        created_at
-      FROM devices
-      WHERE home_id = ?
-      ORDER BY created_at DESC
-      ''',
-      [homeId],
-    );
+  final result = db.select(
+    '''
+    SELECT
+      device_id,
+      home_id,
+      name,
+      type,
+      mac,
+      address,
+      relay,
+      connected,
+      room_name,
+      relay1_name,
+      relay2_name,
+      relay1_state,
+      relay2_state,
+      created_at
+    FROM devices
+    WHERE home_id = ?
+    ORDER BY created_at DESC
+    ''',
+    [homeId],
+  );
 
-    return result
-        .map((row) => Map<String, Object?>.from(row))
-        .toList();
-  }
+  return result
+      .map((row) => Map<String, Object?>.from(row))
+      .toList();
+}
 
   // 3. DELETE DEVICE
 
@@ -404,6 +432,71 @@ class AppDatabase {
       statement.close();
     }
   }
+  bool updateDevice({
+  required String deviceId,
+  required String homeId,
+  required String name,
+  required String roomName,
+  required String relay1Name,
+  required String relay2Name,
+  required bool relay1State,
+  required bool relay2State,
+}) {
+  final statement = db.prepare('''
+    UPDATE devices
+    SET
+      name = ?,
+      room_name = ?,
+      relay1_name = ?,
+      relay2_name = ?,
+      relay1_state = ?,
+      relay2_state = ?
+    WHERE device_id = ? AND home_id = ?
+  ''');
+
+  try {
+    statement.execute([
+      name,
+      roomName,
+      relay1Name,
+      relay2Name,
+      relay1State ? 1 : 0,
+      relay2State ? 1 : 0,
+      deviceId,
+      homeId,
+    ]);
+
+    return db.select(
+      'SELECT changes() AS count',
+    ).first['count'] == 1;
+  } finally {
+    statement.close();
+  }
+}
+
+  void _addMissingDeviceColumns() {
+  final columns = db.select('PRAGMA table_info(devices)');
+
+  final existingColumns = columns
+      .map((column) => column['name'] as String)
+      .toSet();
+
+  final newColumns = {
+    'room_name': "TEXT NOT NULL DEFAULT ''",
+    'relay1_name': "TEXT NOT NULL DEFAULT 'Relay 1'",
+    'relay2_name': "TEXT NOT NULL DEFAULT 'Relay 2'",
+    'relay1_state': 'INTEGER NOT NULL DEFAULT 0',
+    'relay2_state': 'INTEGER NOT NULL DEFAULT 0',
+  };
+
+  for (final entry in newColumns.entries) {
+    if (!existingColumns.contains(entry.key)) {
+      db.execute(
+        'ALTER TABLE devices ADD COLUMN ${entry.key} ${entry.value}',
+      );
+    }
+  }
+}
 
   // ==========================================
   // CLOSE DATABASE

@@ -238,6 +238,19 @@ void main() async {
         database.getHomeIdByEmail(session.identity) ==
             session.homeId;
   }
+  // ==========================================
+// DEVICE ACCESS VERIFICATION
+// ==========================================
+
+bool canManageDevices(LoginSession session) {
+  final isPhoneOwner =
+      session.method == 'phone' &&
+      session.role == 'PHONE_OWNER' &&
+      database.getHomeIdByPhone(session.identity) ==
+          session.homeId;
+
+  return isPhoneOwner || isValidEmailMaster(session);
+}
 
   // ==========================================
   // REQUEST HELPERS
@@ -820,11 +833,12 @@ void main() async {
           });
         }
 
-        if (!isValidEmailMaster(session)) {
+         if (!canManageDevices(session)) {
           return jsonResponse(403, {
             'success': false,
             'message':
-                'Only the registered Email MASTER can manage devices',
+                
+    'Only the registered home owner can manage devices',
           });
         }
 
@@ -948,23 +962,26 @@ void main() async {
 
         // Home ID always comes from login session.
         database.addDevice(
-          deviceId: deviceId,
-          homeId: session.homeId,
-          name: name,
-          type: type,
-          mac: (rawMac as String?)?.trim(),
-          address: (rawAddress as String?)?.trim(),
-          relay: relay,
-          connected: connected,
-        );
-
-        print('----------------------------');
-        print('DEVICE ADDED');
-        print('Device ID: $deviceId');
-        print('Device Name: $name');
-        print('Device Type: $type');
-        print('Home ID: ${session.homeId}');
-        print('----------------------------');
+  deviceId: deviceId,
+  homeId: session.homeId,
+  name: name,
+  type: type,
+  mac: (rawMac as String?)?.trim(),
+  address: (rawAddress as String?)?.trim(),
+  relay: relay,
+  connected: connected,
+  roomName: data['roomName'] is String
+      ? data['roomName']
+      : '',
+  relay1Name: data['relay1Name'] is String
+      ? data['relay1Name']
+      : 'Relay 1',
+  relay2Name: data['relay2Name'] is String
+      ? data['relay2Name']
+      : 'Relay 2',
+  relay1State: data['relay1State'] == true,
+  relay2State: data['relay2State'] == true,
+);
 
         return jsonResponse(201, {
           'success': true,
@@ -973,10 +990,21 @@ void main() async {
             'deviceId': deviceId,
             'name': name,
             'type': type,
-            'mac': rawMac,
-            'address': rawAddress,
+            'mac': (rawMac as String?)?.trim(),
+            'address': (rawAddress as String?)?.trim(),
             'relay': relay,
             'connected': connected,
+            'roomName': data['roomName'] is String
+                ? data['roomName']
+                : '',
+            'relay1Name': data['relay1Name'] is String
+                ? data['relay1Name']
+                : 'Relay 1',
+            'relay2Name': data['relay2Name'] is String
+                ? data['relay2Name']
+                : 'Relay 2',
+            'relay1State': data['relay1State'] == true,
+            'relay2State': data['relay2State'] == true,
           },
         });
       }
@@ -998,11 +1026,11 @@ void main() async {
           });
         }
 
-        if (!isValidEmailMaster(session)) {
+       if (!canManageDevices(session)) {
           return jsonResponse(403, {
             'success': false,
             'message':
-                'Only the registered Email MASTER can view devices',
+    'Only the registered home owner can view devices',
           });
         }
 
@@ -1019,6 +1047,11 @@ void main() async {
               'address': device['address'],
               'relay': device['relay'],
               'connected': device['connected'] == 1,
+              'roomName': device['room_name'],
+'relay1Name': device['relay1_name'],
+'relay2Name': device['relay2_name'],
+'relay1State': device['relay1_state'] == 1,
+'relay2State': device['relay2_state'] == 1,
               'createdAt': device['created_at'],
             };
           },
@@ -1031,6 +1064,80 @@ void main() async {
       }
 
       // --------------------------------------
+
+
+      // --------------------------------------
+      // UPDATE DEVICE
+      // PUT /devices/{deviceId}
+      // --------------------------------------
+
+      if (method == 'PUT' &&
+          request.url.pathSegments.length == 2 &&
+          request.url.pathSegments[0] == 'devices') {
+        final session = getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Please login first',
+          });
+        }
+
+        if (!canManageDevices(session)) {
+          return jsonResponse(403, {
+            'success': false,
+            'message': 'Only the registered home owner can update devices',
+          });
+        }
+
+        final deviceId = request.url.pathSegments[1];
+
+        if (deviceId.isEmpty) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Device ID is required',
+          });
+        }
+
+        final data = jsonDecode(await request.readAsString());
+
+        if (data is! Map<String, dynamic> ||
+            data['name'] is! String ||
+            data['roomName'] is! String ||
+            data['relay1Name'] is! String ||
+            data['relay2Name'] is! String ||
+            data['relay1State'] is! bool ||
+            data['relay2State'] is! bool) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Invalid device update data',
+          });
+        }
+
+        final updated = database.updateDevice(
+          deviceId: deviceId,
+          homeId: session.homeId,
+          name: data['name'],
+          roomName: data['roomName'],
+          relay1Name: data['relay1Name'],
+          relay2Name: data['relay2Name'],
+          relay1State: data['relay1State'],
+          relay2State: data['relay2State'],
+        );
+
+        if (!updated) {
+          return jsonResponse(404, {
+            'success': false,
+            'message': 'Device not found in your home',
+          });
+        }
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': 'Device updated successfully',
+        });
+      }
+
       // DELETE DEVICE
       // DELETE /devices/{deviceId}
       // --------------------------------------
@@ -1048,11 +1155,11 @@ void main() async {
           });
         }
 
-        if (!isValidEmailMaster(session)) {
+        if (!canManageDevices(session)) {
           return jsonResponse(403, {
             'success': false,
-            'message':
-                'Only the registered Email MASTER can delete devices',
+           'message':
+    'Only the registered home owner can delete devices',
           });
         }
 
