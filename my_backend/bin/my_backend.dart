@@ -956,6 +956,18 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
+        // Check if MAC is already registered to a different home
+        final cleanMac = (rawMac as String?)?.trim();
+        if (cleanMac != null && cleanMac.isNotEmpty) {
+          final registeredHomeId = database.getHomeIdByMac(cleanMac);
+          if (registeredHomeId != null && registeredHomeId != session.homeId) {
+            return jsonResponse(409, {
+              'success': false,
+              'message': 'This device is already registered by another user account.',
+            });
+          }
+        }
+
         // Server generates unique device ID.
         final deviceId =
             'DEV${generateLoginToken()}';
@@ -1010,6 +1022,44 @@ bool canManageDevices(LoginSession session) {
       }
 
       // --------------------------------------
+      // CHECK MAC OWNERSHIP
+      // GET /devices/check-mac?mac=...
+      // --------------------------------------
+
+      if (method == 'GET' &&
+          request.url.pathSegments.length == 2 &&
+          request.url.pathSegments[0] == 'devices' &&
+          request.url.pathSegments[1] == 'check-mac') {
+        final session = getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Please login first',
+          });
+        }
+
+        final mac = request.url.queryParameters['mac']?.trim();
+        if (mac == null || mac.isEmpty) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'MAC address query parameter is required',
+          });
+        }
+
+        final registeredHome = database.getHomeIdByMac(mac);
+        final isTakenByOther = registeredHome != null && registeredHome != session.homeId;
+
+        return jsonResponse(200, {
+          'success': true,
+          'mac': mac,
+          'isRegistered': registeredHome != null,
+          'isOwnedByYou': registeredHome == session.homeId,
+          'isTakenByOther': isTakenByOther,
+        });
+      }
+
+      // --------------------------------------
       // GET ALL DEVICES
       // GET /devices
       // --------------------------------------
@@ -1048,10 +1098,14 @@ bool canManageDevices(LoginSession session) {
               'relay': device['relay'],
               'connected': device['connected'] == 1,
               'roomName': device['room_name'],
-'relay1Name': device['relay1_name'],
-'relay2Name': device['relay2_name'],
-'relay1State': device['relay1_state'] == 1,
-'relay2State': device['relay2_state'] == 1,
+              'relay1Name': device['relay1_name'],
+              'relay2Name': device['relay2_name'],
+              'relay3Name': device['relay3_name'] ?? 'Relay 3',
+              'relay4Name': device['relay4_name'] ?? 'Relay 4',
+              'relay1State': device['relay1_state'] == 1,
+              'relay2State': device['relay2_state'] == 1,
+              'relay3State': (device['relay3_state'] ?? 0) == 1,
+              'relay4State': (device['relay4_state'] ?? 0) == 1,
               'createdAt': device['created_at'],
             };
           },
@@ -1114,15 +1168,24 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
+        final relayCount = data['relay'] is int
+            ? (data['relay'] as int)
+            : (int.tryParse(data['relay']?.toString() ?? '2') ?? 2);
+
         final updated = database.updateDevice(
           deviceId: deviceId,
           homeId: session.homeId,
           name: data['name'],
           roomName: data['roomName'],
+          relay: relayCount,
           relay1Name: data['relay1Name'],
           relay2Name: data['relay2Name'],
-          relay1State: data['relay1State'],
-          relay2State: data['relay2State'],
+          relay3Name: data['relay3Name']?.toString() ?? 'Relay 3',
+          relay4Name: data['relay4Name']?.toString() ?? 'Relay 4',
+          relay1State: data['relay1State'] == true,
+          relay2State: data['relay2State'] == true,
+          relay3State: data['relay3State'] == true,
+          relay4State: data['relay4State'] == true,
         );
 
         if (!updated) {
@@ -1275,7 +1338,7 @@ bool canManageDevices(LoginSession session) {
   final server = await io.serve(
     handler,
     '0.0.0.0',
-    8080,
+    8081,
   );
 
   print(
