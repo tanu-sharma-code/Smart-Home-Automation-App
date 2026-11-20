@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,10 +16,10 @@ import 'package:uuid/uuid.dart';
 const Uuid uuid = Uuid();
 
 // Backend URL
-// Android phone connected by USB: run `adb reverse tcp:8080 tcp:8080`.
-// The app can then reach the laptop backend through 127.0.0.1.
+// Android phone connected by USB: run `adb reverse tcp:8081 tcp:8081`.
+// Over Wi-Fi: use your laptop's LAN IP address.
 String get baseUrl {
-  return 'http://192.168.1.26:8080';
+  return 'http://192.168.1.25:8081';
 }
 
 // Stores phone-user details and their devices in the app's private folder.
@@ -51,34 +52,30 @@ class UserJsonStorage {
       final deviceName =
           (device['device_name'] ?? device['name'] ?? 'Device $deviceNumber')
               .trim();
-      final relay1Name =
-          (device['relay1Name'] ?? 'Relay 1').trim();
-      final relay2Name =
-          (device['relay2Name'] ?? 'Relay 2').trim();
-      final relay1On =
-          (device['relay1On'] ?? 'false').toLowerCase() == 'true';
-      final relay2On =
-          (device['relay2On'] ?? 'false').toLowerCase() == 'true';
+      final relayCount = int.tryParse(device['relay'] ?? '2') ?? 2;
 
-      userDevices[deviceKey] = <String, dynamic>{
+      final deviceEntry = <String, dynamic>{
         'device_id': deviceId,
         'mac_$deviceNumber': mac,
         'room_$deviceNumber': roomName,
         'device_${deviceNumber}_name': deviceName,
-        
-        'relay_count': int.tryParse(device['relay'] ?? '2') ?? 2,
+        'relay_count': relayCount,
         'connected': (device['connected'] ?? 'false').toLowerCase() == 'true',
-        'd${deviceNumber}r1': {
-          'd${deviceNumber}r1_name': relay1Name,
-          'd${deviceNumber}r1_Id': 1,
-          'd${deviceNumber}r1_on': relay1On,
-        },
-        'd${deviceNumber}r2': {
-          'd${deviceNumber}r2_name': relay2Name,
-          'd${deviceNumber}r2_Id': 2,
-          'd${deviceNumber}r2_on': relay2On,
-        },
       };
+
+      for (var r = 1; r <= relayCount; r++) {
+        final rName = (device['relay${r}Name'] ?? 'Relay $r').trim();
+        final rOn = (device['relay${r}On'] ?? device['relay${r}State'] ?? 'false')
+                .toLowerCase() ==
+            'true';
+        deviceEntry['d${deviceNumber}r$r'] = {
+          'd${deviceNumber}r${r}_name': rName,
+          'd${deviceNumber}r${r}_Id': r,
+          'd${deviceNumber}r${r}_on': rOn,
+        };
+      }
+
+      userDevices[deviceKey] = deviceEntry;
     }
 
     final jsonData = <String, dynamic>{
@@ -742,28 +739,34 @@ bool get canUseDeviceBackend {
 }
 
   Map<String, String> _deviceFromBackend(Map<String, dynamic> item) {
-  final name = (item['name'] ?? item['device_name'] ?? '').toString();
-  final mac = (item['mac'] ?? item['MAC'] ?? item['address'] ?? '').toString();
+    final name = (item['name'] ?? item['device_name'] ?? '').toString();
+    final mac = (item['mac'] ?? item['MAC'] ?? item['address'] ?? '').toString();
+    final relayCount = int.tryParse((item['relay'] ?? 2).toString()) ?? 2;
 
-  return {
-    'deviceId': (item['deviceId'] ?? item['id'] ?? '').toString(),
-    'name': name,
-    'device_name': name,
-    'type': (item['type'] ?? 'Device').toString(),
-    'MAC': mac,
-    'address': (item['address'] ?? mac).toString(),
-    'relay': (item['relay'] ?? 2).toString(),
-    'connected': item['connected'] == true ||
-            item['connected'].toString().toLowerCase() == 'true'
-        ? 'true'
-        : 'false',
-    'roomName': (item['roomName'] ?? '').toString(),
-    'relay1Name': (item['relay1Name'] ?? 'Relay 1').toString(),
-    'relay2Name': (item['relay2Name'] ?? 'Relay 2').toString(),
-    'relay1State': item['relay1State'] == true ? 'true' : 'false',
-    'relay2State': item['relay2State'] == true ? 'true' : 'false',
-  };
-}
+    final result = <String, String>{
+      'deviceId': (item['deviceId'] ?? item['id'] ?? '').toString(),
+      'name': name,
+      'device_name': name,
+      'type': (item['type'] ?? 'Device').toString(),
+      'MAC': mac,
+      'address': (item['address'] ?? mac).toString(),
+      'relay': relayCount.toString(),
+      'connected': item['connected'] == true ||
+              item['connected'].toString().toLowerCase() == 'true'
+          ? 'true'
+          : 'false',
+      'roomName': (item['roomName'] ?? '').toString(),
+    };
+
+    final maxRelay = relayCount > 4 ? relayCount : 4;
+    for (var r = 1; r <= maxRelay; r++) {
+      result['relay${r}Name'] = (item['relay${r}Name'] ?? 'Relay $r').toString();
+      result['relay${r}State'] =
+          item['relay${r}State'] == true ? 'true' : 'false';
+    }
+
+    return result;
+  }
 
   Future<void> _loadDevices() async {
     // Load the local copy first so the screen can show saved device details
@@ -794,12 +797,12 @@ bool get canUseDeviceBackend {
 
     // Create the profile JSON for a newly registered phone account.
     // On later logins this updates an existing file without resetting its date.
-    await _saveDevices();
+    await _saveDevices(exportToPublicStorage: widget.registered);
   }
 
  
 
-Future<void> _saveDevices() async {
+Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
   final prefs = await SharedPreferences.getInstance();
 
   final devicesJson = jsonEncode(devices);
@@ -810,8 +813,9 @@ Future<void> _saveDevices() async {
     devicesJson,
   );
 
-  // Save a separate JSON file for each phone number.
-  if (Platform.isAndroid && widget.method == OtpMethod.phone) {
+  // Save a separate JSON file for each phone number only when explicitly exporting
+  // (e.g. registration) to prevent creating hundreds of duplicate files during 5s polls.
+  if (exportToPublicStorage && Platform.isAndroid && widget.method == OtpMethod.phone) {
     try {
       final tempDirectory = await getTemporaryDirectory();
 
@@ -834,6 +838,16 @@ Future<void> _saveDevices() async {
         const JsonEncoder.withIndent('  ').convert(jsonData),
         flush: true,
       );
+
+      // Clean up previous public file if it exists to avoid Android MediaStore creating (1), (2), etc.
+      try {
+        await MediaStore().deleteFile(
+          fileName: 'hm_$safePhone.json',
+          dirType: DirType.download,
+          dirName: DirName.download,
+          relativePath: 'SmartHome',
+        );
+      } catch (_) {}
 
       final saveInfo = await MediaStore().saveFile(
         tempFilePath: tempFile.path,
@@ -901,7 +915,7 @@ Future<void> _saveDevices() async {
               ..clear()
               ..addAll(serverDevices);
           });
-          await _saveDevices();
+          await _saveDevices(exportToPublicStorage: false);
         } else if (showErrors) {
           _showMessage('Backend response mein devices list nahi mili.');
         }
@@ -974,7 +988,10 @@ Future<void> _saveDevices() async {
   Future<void> openConfigurePage() async {
     final device = await Navigator.of(context).push<Map<String, String>>(
       MaterialPageRoute(
-        builder: (_) => const ConfigurePage(),
+        builder: (_) => ConfigurePage(
+          token: widget.token,
+          baseUrl: baseUrl,
+        ),
       ),
     );
 
@@ -1291,30 +1308,39 @@ Future<void> _saveDevices() async {
     devices[deviceIndex] = updatedDevice;
   });
 
-  await _saveDevices();
-
-  if (!canUseDeviceBackend) return;
+  if (!canUseDeviceBackend) {
+    await _saveDevices(exportToPublicStorage: false);
+    return;
+  }
 
   try {
     final deviceId = updatedDevice['deviceId'];
 
     if (deviceId == null || deviceId.isEmpty) return;
 
-    final response = await http.put(
-      Uri.parse('$baseUrl/devices/$deviceId'),
-      headers: {
-        'Authorization': 'Bearer ${widget.token}',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({
+      final relayCount = int.tryParse(updatedDevice['relay'] ?? '2') ?? 2;
+      final payload = <String, dynamic>{
         'name': updatedDevice['name'] ?? '',
         'roomName': updatedDevice['roomName'] ?? '',
+        'relay': relayCount,
         'relay1Name': updatedDevice['relay1Name'] ?? 'Relay 1',
         'relay2Name': updatedDevice['relay2Name'] ?? 'Relay 2',
+        'relay3Name': updatedDevice['relay3Name'] ?? 'Relay 3',
+        'relay4Name': updatedDevice['relay4Name'] ?? 'Relay 4',
         'relay1State': updatedDevice['relay1State'] == 'true',
         'relay2State': updatedDevice['relay2State'] == 'true',
-      }),
-    ).timeout(const Duration(seconds: 20));
+        'relay3State': updatedDevice['relay3State'] == 'true',
+        'relay4State': updatedDevice['relay4State'] == 'true',
+      };
+
+      final response = await http.put(
+        Uri.parse('$baseUrl/devices/$deviceId'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode != 200) {
       debugPrint(
@@ -1325,6 +1351,8 @@ Future<void> _saveDevices() async {
     
     debugPrint('Update device error: $error');
   }
+
+  await _saveDevices(exportToPublicStorage: false);
 },
                                       ),
                                     ),
@@ -1393,39 +1421,434 @@ final Future<Map<String, String>?> Function(String deviceId)?
 
 class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
   Timer? deviceDetailsSyncTimer;
-bool isSyncingDeviceDetails = false;
-  bool relay1On = false;
-  bool relay2On = false;
+  bool isSyncingDeviceDetails = false;
 
-  late String relay1Name;
-  late String relay2Name;
+  final Map<int, bool> relayStates = {};
+  final Map<int, String> relayNames = {};
+  final Map<int, DateTime> lastUserToggle = {};
+  DateTime? _lastHardwareSyncTime;
 
- @override
-void initState() {
-  super.initState();
+  BluetoothDevice? bleDevice;
+  BluetoothCharacteristic? bleWriteCharacteristic;
+  StreamSubscription<BluetoothConnectionState>? _connectionSubscription;
+  final List<StreamSubscription> _bleSubscriptions = [];
+  final StringBuffer _bleIncomingBuffer = StringBuffer();
 
-  relay1Name = widget.device['relay1Name'] ?? 'Relay 1';
-  relay2Name = widget.device['relay2Name'] ?? 'Relay 2';
+  bool isConnecting = false;
+  bool isConnected = false;
+  String connectionStatus = 'Disconnected';
+  String? lastSentPacketHex;
+  String? lastSentInfo;
 
-  relay1On = (widget.device['relay1State'] ??
-          widget.device['relay1On'] ??
-          'false') == 'true';
+  List<BluetoothService> bleDiscoveredServices = [];
 
-  relay2On = (widget.device['relay2State'] ??
-          widget.device['relay2On'] ??
-          'false') == 'true';
+  int get relayCount => int.tryParse(widget.device['relay'] ?? '4') ?? 4;
+  String get deviceMac =>
+      widget.device['MAC'] ?? widget.device['address'] ?? '';
+  bool get isBleDevice =>
+      (widget.device['type'] ?? '').toLowerCase().contains('ble') ||
+      (widget.device['type'] ?? '').toLowerCase().contains('bluetooth') ||
+      deviceMac.contains(':');
 
-          if (widget.fetchDeviceFromBackend != null) {
-    _syncDeviceDetails();
+  @override
+  void initState() {
+    super.initState();
 
-    deviceDetailsSyncTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (timer) {
-        _syncDeviceDetails();
-      },
+    final count = relayCount;
+    final maxR = count > 4 ? count : 4;
+    for (var i = 1; i <= maxR; i++) {
+      relayNames[i] = widget.device['relay${i}Name'] ?? 'Relay $i';
+      relayStates[i] = (widget.device['relay${i}State'] ??
+              widget.device['relay${i}On'] ??
+              'false') ==
+          'true';
+    }
+
+    if (widget.fetchDeviceFromBackend != null) {
+      _syncDeviceDetails();
+
+      deviceDetailsSyncTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (timer) {
+          _syncDeviceDetails();
+        },
+      );
+    }
+
+    if (isBleDevice && deviceMac.isNotEmpty) {
+      _setupBle();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final sub in _bleSubscriptions) {
+      sub.cancel();
+    }
+    _bleSubscriptions.clear();
+    _connectionSubscription?.cancel();
+    deviceDetailsSyncTimer?.cancel();
+    super.dispose();
+  }
+
+  void showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
-}
+
+  // ========================================================
+  // 7-BYTE RELAY PROTOCOL & CRC-16 MODBUS
+  // Protocol: AB [Relay#] 0A [0000(OFF)/0001(ON)] [CRC-16 Modbus (2 Bytes)]
+  // ========================================================
+  static int crc16Modbus(List<int> buffer, int length) {
+    int crcTemp = 0xFFFF;
+    for (int pos = 0; pos < length; pos++) {
+      crcTemp ^= (buffer[pos] & 0xFF);
+      for (int i = 0; i < 8; i++) {
+        if ((crcTemp & 1) != 0) {
+          crcTemp = ((crcTemp >> 1) ^ 40961) & 0xFFFF;
+        } else {
+          crcTemp = (crcTemp >> 1) & 0xFFFF;
+        }
+      }
+    }
+    return crcTemp & 0xFFFF;
+  }
+
+  static Uint8List buildRelayPacket({
+    required int relayNumber,
+    required bool isOn,
+  }) {
+    // 7-byte packet:
+    // Byte 0: 0xAB
+    // Byte 1: Relay number count (0x01, 0x02, ...)
+    // Byte 2: 0x0A
+    // Byte 3: 0x00 (State MSB)
+    // Byte 4: 0x01 (ON) or 0x00 (OFF)
+    // Byte 5: Checksum Low Byte
+    // Byte 6: Checksum High Byte
+    final buffer = [
+      0xAB,
+      relayNumber & 0xFF,
+      0x0A,
+      0x00,
+      isOn ? 0x01 : 0x00,
+    ];
+
+    final crc = crc16Modbus(buffer, 5);
+    final crcLow = crc & 0xFF;
+    final crcHigh = (crc >> 8) & 0xFF;
+
+    return Uint8List.fromList([...buffer, crcLow, crcHigh]);
+  }
+
+  // ========================================================
+  // BLE CONNECTION MANAGEMENT
+  // ========================================================
+  Future<void> _setupBle() async {
+    final mac = deviceMac.trim();
+    if (mac.isEmpty) return;
+
+    try {
+      bleDevice = BluetoothDevice.fromId(mac);
+
+      _connectionSubscription = bleDevice!.connectionState.listen((state) {
+        if (!mounted) return;
+        setState(() {
+          isConnected = state == BluetoothConnectionState.connected;
+          if (isConnected) {
+            connectionStatus = 'Connected';
+            isConnecting = false;
+          } else {
+            connectionStatus = isConnecting ? 'Connecting...' : 'Disconnected';
+            bleWriteCharacteristic = null;
+          }
+        });
+      });
+
+      await connectToBle();
+    } catch (e) {
+      debugPrint('Error setting up BLE device: $e');
+      if (mounted) {
+        setState(() {
+          connectionStatus = 'BLE Init error';
+        });
+      }
+    }
+  }
+
+  Future<void> connectToBle() async {
+    if (bleDevice == null || isConnecting) return;
+
+    setState(() {
+      isConnecting = true;
+      connectionStatus = 'Connecting...';
+    });
+
+    try {
+      final state = await bleDevice!.connectionState.first;
+      if (state != BluetoothConnectionState.connected) {
+        await bleDevice!.connect(
+          license: License.nonprofit,
+          timeout: const Duration(seconds: 12),
+          autoConnect: false,
+        );
+      }
+
+      // Discover GATT services to locate writeable and status-reporting characteristics
+      final services = await bleDevice!.discoverServices();
+      BluetoothCharacteristic? writeChar;
+
+      // Cancel previous subscriptions if reconnecting
+      for (final sub in _bleSubscriptions) {
+        sub.cancel();
+      }
+      _bleSubscriptions.clear();
+
+      debugPrint('=== BLE GATT Services Discovered (${services.length}) ===');
+      for (final service in services) {
+        final sUuid = service.uuid.str.toLowerCase();
+        // Skip standard generic services 1800 (Generic Access) and 1801 (Generic Attribute)
+        if (sUuid.startsWith('00001800') ||
+            sUuid.startsWith('00001801') ||
+            sUuid == '1800' ||
+            sUuid == '1801') {
+          continue;
+        }
+
+        debugPrint('SERVICE: ${service.uuid}');
+        for (final c in service.characteristics) {
+          final cUuid = c.uuid.str.toLowerCase();
+          // Skip standard characteristic 2A05 (Service Changed) etc.
+          if (cUuid.startsWith('00002a') || cUuid.startsWith('2a')) {
+            continue;
+          }
+
+          final props = <String>[];
+          if (c.properties.read) props.add('READ');
+          if (c.properties.write) props.add('WRITE');
+          if (c.properties.writeWithoutResponse) props.add('WRITE_NO_RSP');
+          if (c.properties.notify) props.add('NOTIFY');
+          if (c.properties.indicate) props.add('INDICATE');
+          debugPrint('  CUSTOM CHAR: ${c.uuid}  [${props.join(', ')}]');
+
+          final customCharUuid = widget.device['char_uuid']?.toLowerCase();
+
+          // Match write characteristic
+          if (writeChar == null &&
+              (c.properties.write || c.properties.writeWithoutResponse)) {
+            if (customCharUuid != null && customCharUuid.isNotEmpty) {
+              if (cUuid == customCharUuid) {
+                writeChar = c;
+                debugPrint('  ^^^ Matched saved custom characteristic: ${c.uuid}');
+              }
+            } else {
+              writeChar = c;
+              debugPrint('  ^^^ Selected custom characteristic for writes: ${c.uuid}');
+            }
+          }
+
+          // Subscribe to ALL custom notify / indicate characteristics
+          if (c.properties.notify || c.properties.indicate) {
+            try {
+              await c.setNotifyValue(true);
+              final sub = c.onValueReceived.listen((bytes) {
+                if (bytes.isNotEmpty) {
+                  _handleIncomingBleBytes(bytes);
+                }
+              });
+              _bleSubscriptions.add(sub);
+              debugPrint('  ^^^ Subscribed to notify on custom char: ${c.uuid}');
+            } catch (e) {
+              debugPrint('  Could not enable notify on ${c.uuid}: $e');
+            }
+          }
+
+          // Also read any custom readable characteristic upon connection
+          if (c.properties.read) {
+            try {
+              final val = await c.read();
+              if (val.isNotEmpty) {
+                debugPrint('  ^^^ Read initial value from ${c.uuid} (${val.length} bytes)');
+                _handleIncomingBleBytes(val);
+              }
+            } catch (e) {
+              debugPrint('  Read attempt on ${c.uuid} failed: $e');
+            }
+          }
+        }
+      }
+      debugPrint('==========================================');
+
+      if (!mounted) return;
+
+      setState(() {
+        bleDiscoveredServices = services;
+        bleWriteCharacteristic = writeChar;
+        isConnected = true;
+        isConnecting = false;
+        connectionStatus = writeChar != null
+            ? 'Connected & Ready'
+            : 'Connected (No write characteristic)';
+      });
+
+      if (writeChar != null) {
+        showMessage('BLE connected. Ready to control relays.');
+      } else {
+        showMessage(
+            'Connected to device, but no writable characteristic found.');
+      }
+    } catch (e) {
+      debugPrint('BLE connect error: $e');
+      if (mounted) {
+        setState(() {
+          isConnected = false;
+          isConnecting = false;
+          connectionStatus = 'Connection failed';
+        });
+        showMessage(
+            'Failed to connect to BLE device. Make sure it is in range.');
+      }
+    }
+  }
+
+  void _handleIncomingBleBytes(List<int> bytes) {
+    try {
+      final chunk = utf8.decode(bytes, allowMalformed: true);
+      debugPrint('BLE incoming chunk received (${bytes.length} bytes): $chunk');
+      _bleIncomingBuffer.write(chunk);
+      final text = _bleIncomingBuffer.toString();
+
+      final startIdx = text.indexOf('{');
+      final endIdx = text.lastIndexOf('}');
+      if (startIdx != -1 && endIdx != -1 && endIdx > startIdx) {
+        final jsonSub = text.substring(startIdx, endIdx + 1);
+        try {
+          final dynamic decoded = jsonDecode(jsonSub);
+          if (decoded is Map<String, dynamic>) {
+            _bleIncomingBuffer.clear();
+            _applyDeviceHardwareJson(decoded);
+          }
+        } catch (_) {
+          // Keep buffering until complete JSON is accumulated
+        }
+      }
+
+      if (_bleIncomingBuffer.length > 2048) {
+        _bleIncomingBuffer.clear();
+      }
+    } catch (e) {
+      debugPrint('Error buffering/parsing incoming BLE bytes: $e');
+    }
+  }
+
+  void _applyDeviceHardwareJson(Map<String, dynamic> data) {
+    debugPrint('HARDWARE JSON RECEIVED FROM DEVICE: $data');
+
+    final newRelayStr = data['relay']?.toString();
+    final newRelayCount = int.tryParse(newRelayStr ?? '') ?? relayCount;
+    final statusList = data['status'];
+
+    if (!mounted) return;
+
+    _lastHardwareSyncTime = DateTime.now();
+
+    setState(() {
+      if (newRelayStr != null) {
+        widget.device['relay'] = newRelayCount.toString();
+      }
+      if (data['device_name'] != null &&
+          data['device_name'].toString().isNotEmpty) {
+        widget.device['name'] = data['device_name'].toString();
+        widget.device['device_name'] = data['device_name'].toString();
+      }
+      if (data['MAC'] != null && data['MAC'].toString().isNotEmpty) {
+        widget.device['MAC'] = data['MAC'].toString();
+      }
+
+      // Sequentially map status list [0, 0, 0, 0] to Relay 1, Relay 2, etc.
+      if (statusList is List) {
+        for (var i = 0; i < statusList.length; i++) {
+          final rNum = i + 1;
+          final isOn = statusList[i] == 1 ||
+              statusList[i] == '1' ||
+              statusList[i] == true;
+          relayStates[rNum] = isOn;
+          widget.device['relay${rNum}State'] = isOn.toString();
+          widget.device['relay${rNum}On'] = isOn.toString();
+        }
+      }
+    });
+
+    // Notify parent to save to local cache & sync confirmed hardware ground truth to backend server
+    widget.onDeviceUpdated(Map<String, String>.from(widget.device));
+    showMessage('Device sync: $newRelayCount relays updated from hardware status.');
+  }
+
+  // ========================================================
+  // RELAY TOGGLE & PACKET TRANSMISSION
+  // ========================================================
+  Future<void> _handleRelayToggle(int relayNumber, bool value) async {
+    setState(() {
+      relayStates[relayNumber] = value;
+      lastUserToggle[relayNumber] = DateTime.now();
+      widget.device['relay${relayNumber}On'] = value.toString();
+      widget.device['relay${relayNumber}State'] = value.toString();
+    });
+
+    // 1. Maintain existing local persistence & backend update flow
+    widget.onDeviceUpdated(Map<String, String>.from(widget.device));
+
+    // 2. Build 7-byte packet with CRC-16 Modbus
+    final packet = buildRelayPacket(relayNumber: relayNumber, isOn: value);
+    final packetHex = packet
+        .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+        .join(' ');
+
+    setState(() {
+      lastSentPacketHex = packetHex;
+      lastSentInfo = 'Relay #$relayNumber (${value ? "ON" : "OFF"})';
+    });
+
+    debugPrint('Transmitting Relay Packet: $packetHex');
+
+    // 3. Send via BLE if this is a BLE device
+    if (isBleDevice) {
+      if (bleDevice == null && deviceMac.isNotEmpty) {
+        bleDevice = BluetoothDevice.fromId(deviceMac.trim());
+      }
+
+      if (!isConnected || bleWriteCharacteristic == null) {
+        showMessage('Connecting to BLE device before transmitting...');
+        await connectToBle();
+      }
+
+      final char = bleWriteCharacteristic;
+      if (char != null) {
+        try {
+          debugPrint('Writing to characteristic: ${char.uuid} (withoutResponse: ${!char.properties.write})');
+          await char.write(
+            packet,
+            withoutResponse: !char.properties.write,
+          );
+          showMessage('Sent to Relay $relayNumber: $packetHex');
+        } catch (e) {
+          debugPrint('BLE packet send error: $e');
+          showMessage('BLE send failed: $e');
+        }
+      } else {
+        showMessage('BLE device not connected. Packet: $packetHex');
+      }
+    } else {
+      showMessage('Packet generated ($packetHex) for Relay $relayNumber');
+    }
+  }
+
   Future<void> _syncDeviceDetails() async {
     if (isSyncingDeviceDetails || !mounted) return;
 
@@ -1446,11 +1869,27 @@ void initState() {
       setState(() {
         widget.device.addAll(latestDevice);
 
-        relay1Name = latestDevice['relay1Name'] ?? relay1Name;
-        relay2Name = latestDevice['relay2Name'] ?? relay2Name;
+        final serverRelayCount =
+            int.tryParse(latestDevice['relay'] ?? '') ?? relayCount;
+        widget.device['relay'] = serverRelayCount.toString();
 
-        relay1On = latestDevice['relay1State'] == 'true';
-        relay2On = latestDevice['relay2State'] == 'true';
+        final now = DateTime.now();
+        final maxR = serverRelayCount > 4 ? serverRelayCount : 4;
+        final hardwareRecent = _lastHardwareSyncTime != null &&
+            now.difference(_lastHardwareSyncTime!).inSeconds < 10;
+
+        for (var i = 1; i <= maxR; i++) {
+          relayNames[i] =
+              latestDevice['relay${i}Name'] ?? relayNames[i] ?? 'Relay $i';
+          final lastToggled = lastUserToggle[i];
+          final isRecent =
+              lastToggled != null && now.difference(lastToggled).inSeconds < 4;
+          if (!hardwareRecent &&
+              !isRecent &&
+              latestDevice.containsKey('relay${i}State')) {
+            relayStates[i] = latestDevice['relay${i}State'] == 'true';
+          }
+        }
       });
     } catch (error) {
       debugPrint('Device details sync error: $error');
@@ -1546,67 +1985,62 @@ Future<void> editDeviceDetails() async {
 
 
   Future<void> renameRelay({required int relayNumber}) async {
-  String newName = relayNumber == 1 ? relay1Name : relay2Name;
+    String newName = relayNames[relayNumber] ?? 'Relay $relayNumber';
 
-  final result = await showDialog<String>(
-    context: context,
-    builder: (dialogContext) {
-      return AlertDialog(
-        backgroundColor: const Color(0xFF17143D),
-        title: Text(
-          'Rename Relay $relayNumber',
-          style: const TextStyle(color: Colors.white),
-        ),
-        content: TextFormField(
-          initialValue: newName,
-          autofocus: true,
-          maxLength: 30,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
-            labelText: 'Enter new name',
-            hintText: 'e.g. Bedroom Light',
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF17143D),
+          title: Text(
+            'Rename Relay $relayNumber',
+            style: const TextStyle(color: Colors.white),
           ),
-          onChanged: (value) {
-            newName = value;
-          },
-          onFieldSubmitted: (value) {
-            Navigator.pop(dialogContext, value.trim());
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(dialogContext, newName.trim());
+          content: TextFormField(
+            initialValue: newName,
+            autofocus: true,
+            maxLength: 30,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(
+              labelText: 'Enter new name',
+              hintText: 'e.g. Bedroom Light',
+            ),
+            onChanged: (value) {
+              newName = value;
             },
-            child: const Text('Save'),
+            onFieldSubmitted: (value) {
+              Navigator.pop(dialogContext, value.trim());
+            },
           ),
-        ],
-      );
-    },
-  );
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, newName.trim());
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
 
-  if (result == null || result.trim().isEmpty || !mounted) return;
+    if (result == null || result.trim().isEmpty || !mounted) return;
 
-  setState(() {
-    if (relayNumber == 1) {
-      relay1Name = result.trim();
-      widget.device['relay1Name'] = result.trim();
-    } else {
-      relay2Name = result.trim();
-      widget.device['relay2Name'] = result.trim();
-    }
-  });
+    setState(() {
+      relayNames[relayNumber] = result.trim();
+      widget.device['relay${relayNumber}Name'] = result.trim();
+    });
 
-  widget.onDeviceUpdated(Map<String, String>.from(widget.device));
+    widget.onDeviceUpdated(Map<String, String>.from(widget.device));
 
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text('Relay $relayNumber name saved.')),
-  );
-}
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Relay $relayNumber name saved.')),
+    );
+  }
 
   Widget detailRow(String label, String value, IconData icon) {
     return Container(
@@ -1694,11 +2128,336 @@ Future<void> editDeviceDetails() async {
       ),
     );
   }
-  @override
-  void dispose() {
-    deviceDetailsSyncTimer?.cancel();
-    super.dispose();
+  Widget bleStatusCard() {
+    if (!isBleDevice) return const SizedBox.shrink();
+
+    final statusColor = isConnected
+        ? Colors.greenAccent
+        : isConnecting
+            ? Colors.orangeAccent
+            : Colors.redAccent;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF17143D),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color:
+              isConnected ? const Color(0xFF34D399) : const Color(0xFF452078),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 12,
+            height: 12,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: statusColor,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'BLE Connection Status',
+                  style: TextStyle(color: Color(0xFFC7C9E8), fontSize: 12),
+                ),
+                Text(
+                  connectionStatus,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (isConnecting)
+            const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else
+            TextButton.icon(
+              onPressed: connectToBle,
+              icon: Icon(
+                isConnected ? Icons.refresh : Icons.bluetooth_connected,
+                size: 18,
+                color: const Color(0xFFC4B5FD),
+              ),
+              label: Text(
+                isConnected ? 'Reconnect' : 'Connect',
+                style: const TextStyle(color: Color(0xFFC4B5FD)),
+              ),
+            ),
+        ],
+      ),
+    );
   }
+
+  Widget bleUuidInspectorCard() {
+    if (!isBleDevice || bleDiscoveredServices.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0D1B2A),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF1E40AF)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.manage_search_rounded,
+                  color: Color(0xFF60A5FA), size: 18),
+              const SizedBox(width: 8),
+              const Text(
+                'BLE GATT UUID Inspector',
+                style: TextStyle(
+                  color: Color(0xFF93C5FD),
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${bleDiscoveredServices.length} service${bleDiscoveredServices.length != 1 ? 's' : ''}',
+                style: const TextStyle(
+                  color: Color(0xFF6B7280),
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ...bleDiscoveredServices.map((service) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  margin: const EdgeInsets.only(bottom: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E3A5F),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.hub_outlined,
+                          size: 14, color: Color(0xFF60A5FA)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: SelectableText(
+                          'SVC: ${service.uuid.toString().toUpperCase()}',
+                          style: const TextStyle(
+                            color: Color(0xFF93C5FD),
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ...service.characteristics.map((c) {
+                  final props = <String>[];
+                  if (c.properties.read) props.add('R');
+                  if (c.properties.write) props.add('W');
+                  if (c.properties.writeWithoutResponse) props.add('WNR');
+                  if (c.properties.notify) props.add('N');
+                  if (c.properties.indicate) props.add('I');
+
+                  final isWritable = c.properties.write ||
+                      c.properties.writeWithoutResponse;
+                  final isSelected =
+                      bleWriteCharacteristic?.uuid == c.uuid;
+
+                  return InkWell(
+                    onTap: isWritable
+                        ? () {
+                            setState(() {
+                              bleWriteCharacteristic = c;
+                              widget.device['char_uuid'] =
+                                  c.uuid.str.toLowerCase();
+                            });
+                            widget.onDeviceUpdated(
+                                Map<String, String>.from(widget.device));
+                            showMessage(
+                                'Selected ${c.uuid.str.toUpperCase()} for commands');
+                          }
+                        : null,
+                    borderRadius: BorderRadius.circular(7),
+                    child: Container(
+                      margin: const EdgeInsets.only(left: 14, bottom: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? const Color(0xFF14532D)
+                            : const Color(0xFF111827),
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: isSelected
+                              ? const Color(0xFF16A34A)
+                              : isWritable
+                                  ? const Color(0xFF374151)
+                                  : Colors.transparent,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'CHAR: ${c.uuid.str.toUpperCase()}',
+                              style: TextStyle(
+                                color: isSelected
+                                    ? Colors.greenAccent
+                                    : isWritable
+                                        ? Colors.white
+                                        : const Color(0xFF6B7280),
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? const Color(0xFF15803D)
+                                  : const Color(0xFF1F2937),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              props.join('/'),
+                              style: TextStyle(
+                                color: isSelected
+                                    ? Colors.white
+                                    : const Color(0xFF9CA3AF),
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          if (isSelected) ...[
+                            const SizedBox(width: 6),
+                            const Icon(Icons.check_circle,
+                                size: 14, color: Colors.greenAccent),
+                          ] else if (isWritable) ...[
+                            const SizedBox(width: 6),
+                            const Text(
+                              'TAP TO USE',
+                              style: TextStyle(
+                                color: Color(0xFF818CF8),
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 6),
+              ],
+            );
+          }),
+          const Text(
+            'W = Write  WNR = Write No Response  R = Read  N = Notify  I = Indicate\n'
+            '🟢 Green = currently active write characteristic\n'
+            '👉 Tap any writable (W / WNR) characteristic to switch to it!',
+            style:
+                TextStyle(color: Color(0xFF93C5FD), fontSize: 11, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget packetInspectorCard() {
+    if (lastSentPacketHex == null) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF10193E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF6366F1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.send_rounded,
+                  color: Color(0xFF818CF8), size: 18),
+              const SizedBox(width: 8),
+              const Text(
+                'Last Transmitted 7-Byte Packet',
+                style: TextStyle(
+                  color: Color(0xFFC7C9E8),
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const Spacer(),
+              if (lastSentInfo != null)
+                Text(
+                  lastSentInfo!,
+                  style: const TextStyle(
+                    color: Colors.greenAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF080E28),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: SelectableText(
+              lastSentPacketHex!,
+              style: const TextStyle(
+                color: Color(0xFF67E8F9),
+                fontSize: 16,
+                letterSpacing: 2,
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Format: [AB] [Relay#] [0A] [0000/0001] [CRC-16 Modbus (Low, High)]',
+            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final deviceName =
@@ -1725,6 +2484,15 @@ Future<void> editDeviceDetails() async {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
+            // BLE Connection Status Card
+            bleStatusCard(),
+
+            // UUID Inspector — shows all GATT services & characteristics
+            bleUuidInspectorCard(),
+
+            // Inspector showing last sent 7-byte packet
+            packetInspectorCard(),
+
             const Icon(Icons.memory, size: 64, color: Color(0xFFC4B5FD)),
             const SizedBox(height: 12),
             Text(deviceName, textAlign: TextAlign.center,
@@ -1736,10 +2504,10 @@ Future<void> editDeviceDetails() async {
             const SizedBox(height: 24),
             detailRow('Device Name', deviceName, Icons.devices),
             detailRow(
-  'Room Name',
-  widget.device['roomName'] ?? '',
-  Icons.meeting_room_outlined,
-),
+              'Room Name',
+              widget.device['roomName'] ?? '',
+              Icons.meeting_room_outlined,
+            ),
             detailRow('MAC Address', macAddress, Icons.bluetooth),
             detailRow('Connection Type',
                 widget.device['type'] ?? 'Not available', Icons.cable),
@@ -1751,37 +2519,36 @@ Future<void> editDeviceDetails() async {
               fontWeight: FontWeight.w600,
             )),
             const SizedBox(height: 12),
-            relayCard(
-              title: relay1Name,
-              isOn: relay1On,
-              onChanged: (value) {
-                setState(() {
-                  relay1On = value;
-                  widget.device['relay1On'] = value.toString();
-                });
-                widget.onDeviceUpdated(Map<String, String>.from(widget.device));
-              },
-              onRename: () => renameRelay(relayNumber: 1),
-            ),
-            relayCard(
-
-              title: relay2Name,
-              isOn: relay2On,
-              onChanged: (value) {
-                setState(() {
-                  relay2On = value;
-                  widget.device['relay2On'] = value.toString();
-                });
-                widget.onDeviceUpdated(Map<String, String>.from(widget.device));
-              },
-              onRename: () => renameRelay(relayNumber: 2),
-            ),
+            for (int i = 1; i <= relayCount; i++) ...[
+              relayCard(
+                title: relayNames[i] ?? 'Relay $i',
+                isOn: relayStates[i] ?? false,
+                onChanged: (value) => _handleRelayToggle(i, value),
+                onRename: () => renameRelay(relayNumber: i),
+              ),
+              const SizedBox(height: 8),
+            ],
             const SizedBox(height: 8),
-            const Text(
-              'Note: These switches currently change the app display only. '
-              'Actual device control will be connected after the relay '
-              'communication protocol/API is provided.',
-              style: TextStyle(color: Color(0xFFC7C9E8), fontSize: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0x3317143D),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF332F64)),
+              ),
+              child: const Text(
+                '⚡ Protocol: Toggling sends a 7-byte packet over BLE:\n'
+                '• Byte 0: 0xAB (Header)\n'
+                '• Byte 1: Relay # (0x01, 0x02, ...)\n'
+                '• Byte 2: 0x0A (Opcode)\n'
+                '• Bytes 3-4: 0x00 0x00 (OFF) or 0x00 0x01 (ON)\n'
+                '• Bytes 5-6: CRC-16 Modbus (Low, High)',
+                style: TextStyle(
+                  color: Color(0xFFC7C9E8),
+                  fontSize: 12,
+                  height: 1.5,
+                ),
+              ),
             ),
           ],
         ),
@@ -1792,7 +2559,14 @@ Future<void> editDeviceDetails() async {
 
 // CONFIGURE PAGE
 class ConfigurePage extends StatefulWidget {
-  const ConfigurePage({super.key});
+  final String? token;
+  final String? baseUrl;
+
+  const ConfigurePage({
+    super.key,
+    this.token,
+    this.baseUrl,
+  });
 
   @override
   State<ConfigurePage> createState() => _ConfigurePageState();
@@ -1804,6 +2578,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
   final FlutterClassicBluetooth classicBluetooth = FlutterClassicBluetooth();
 
   String selectedType = 'Bluetooth BLE';
+  int detectedRelayCount = 4;
   bool isScanning = false;
   bool isConnectingClassic = false;
   bool isConnectingBle = false;
@@ -1987,7 +2762,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
         return;
       }
       final subnet = '${parts[0]}.${parts[1]}.${parts[2]}';
-      const ports = <int>[80, 443, 8080, 8000, 5000, 1883, 8883, 554, 22, 23, 445, 1400, 3000];
+      const ports = <int>[80, 443, 8081, 8000, 5000, 1883, 8883, 554, 22, 23, 445, 1400, 3000];
 
       Future<int?> scanHost(String ip) async {
         final attempts = ports.map((port) async {
@@ -2201,6 +2976,34 @@ class _ConfigurePageState extends State<ConfigurePage> {
       return;
     }
 
+    // Verify if MAC is already claimed by another user before connecting
+    if (widget.token != null && widget.baseUrl != null) {
+      try {
+        final checkUri = Uri.parse(
+          '${widget.baseUrl}/devices/check-mac?mac=${Uri.encodeComponent(address)}',
+        );
+        final checkRes = await http.get(
+          checkUri,
+          headers: {
+            'Authorization': 'Bearer ${widget.token}',
+            'Content-Type': 'application/json',
+          },
+        ).timeout(const Duration(seconds: 5));
+
+        if (checkRes.statusCode == 200) {
+          final data = jsonDecode(checkRes.body);
+          if (data is Map && data['isTakenByOther'] == true) {
+            showMessage(
+              'This device is already registered by another phone number. You cannot connect or add it.',
+            );
+            return;
+          }
+        }
+      } catch (e) {
+        debugPrint('MAC check error: $e');
+      }
+    }
+
     setState(() => isConnectingBle = true);
     try {
       if (!await FlutterBluePlus.isSupported) {
@@ -2226,6 +3029,24 @@ class _ConfigurePageState extends State<ConfigurePage> {
       try {
         final services = await device.discoverServices();
         serviceCount = services.length;
+        for (final s in services) {
+          for (final c in s.characteristics) {
+            if (c.properties.read && !c.uuid.str.startsWith('00002a')) {
+              try {
+                final val = await c.read();
+                if (val.isNotEmpty) {
+                  final str = utf8.decode(val, allowMalformed: true);
+                  final dynamic parsed = jsonDecode(str);
+                  if (parsed is Map && parsed['relay'] != null) {
+                    detectedRelayCount =
+                        int.tryParse(parsed['relay'].toString()) ??
+                            detectedRelayCount;
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+        }
       } catch (serviceError) {
         debugPrint('BLE service discovery error: $serviceError');
       }
@@ -2239,7 +3060,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
 
       showMessage(
         serviceCount > 0
-            ? 'Connected to $name! $serviceCount service(s) found. Tap Save Device.'
+            ? 'Connected to $name! $serviceCount service(s) found ($detectedRelayCount relays). Tap Save Device.'
             : 'Connected to $name! No GATT services were reported. Tap Save Device.',
       );
     } catch (error) {
@@ -2297,9 +3118,12 @@ class _ConfigurePageState extends State<ConfigurePage> {
       'type': selectedType,
       'device_name': name,
       'roomName': roomName,
-      
       'MAC': macAddress,
-      'relay': '2',
+      'relay': detectedRelayCount.toString(),
+      'relay1Name': 'Relay 1',
+      'relay2Name': 'Relay 2',
+      'relay3Name': 'Relay 3',
+      'relay4Name': 'Relay 4',
       if (selectedType == 'Wi-Fi') 'address': selectedWiFiAddress!,
       if (selectedType == 'Wi-Fi') 'port': selectedWiFiPort!.toString(),
       if (selectedType == 'Wi-Fi') 'connected': 'true',

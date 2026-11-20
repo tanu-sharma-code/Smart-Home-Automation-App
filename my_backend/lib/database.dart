@@ -382,6 +382,19 @@ class AppDatabase {
 
   // 2. GET ALL DEVICES OF A HOME
 
+  String? getHomeIdByMac(String mac) {
+    final clean = mac.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+
+    final result = db.select(
+      'SELECT home_id FROM devices WHERE LOWER(TRIM(mac)) = ? LIMIT 1',
+      [clean],
+    );
+
+    if (result.isEmpty) return null;
+    return result.first['home_id'] as String;
+  }
+
   List<Map<String, Object?>> getDevicesByHome(String homeId) {
   final result = db.select(
     '''
@@ -433,70 +446,90 @@ class AppDatabase {
     }
   }
   bool updateDevice({
-  required String deviceId,
-  required String homeId,
-  required String name,
-  required String roomName,
-  required String relay1Name,
-  required String relay2Name,
-  required bool relay1State,
-  required bool relay2State,
-}) {
-  final statement = db.prepare('''
-    UPDATE devices
-    SET
-      name = ?,
-      room_name = ?,
-      relay1_name = ?,
-      relay2_name = ?,
-      relay1_state = ?,
-      relay2_state = ?
-    WHERE device_id = ? AND home_id = ?
-  ''');
+    required String deviceId,
+    required String homeId,
+    required String name,
+    required String roomName,
+    int relay = 2,
+    required String relay1Name,
+    required String relay2Name,
+    String relay3Name = 'Relay 3',
+    String relay4Name = 'Relay 4',
+    required bool relay1State,
+    required bool relay2State,
+    bool relay3State = false,
+    bool relay4State = false,
+  }) {
+    final statement = db.prepare('''
+      UPDATE devices
+      SET
+        name = ?,
+        room_name = ?,
+        relay = ?,
+        relay1_name = ?,
+        relay2_name = ?,
+        relay3_name = ?,
+        relay4_name = ?,
+        relay1_state = ?,
+        relay2_state = ?,
+        relay3_state = ?,
+        relay4_state = ?
+      WHERE device_id = ? AND home_id = ?
+    ''');
 
-  try {
-    statement.execute([
-      name,
-      roomName,
-      relay1Name,
-      relay2Name,
-      relay1State ? 1 : 0,
-      relay2State ? 1 : 0,
-      deviceId,
-      homeId,
-    ]);
+    try {
+      statement.execute([
+        name,
+        roomName,
+        relay,
+        relay1Name,
+        relay2Name,
+        relay3Name,
+        relay4Name,
+        relay1State ? 1 : 0,
+        relay2State ? 1 : 0,
+        relay3State ? 1 : 0,
+        relay4State ? 1 : 0,
+        deviceId,
+        homeId,
+      ]);
 
-    return db.select(
-      'SELECT changes() AS count',
-    ).first['count'] == 1;
-  } finally {
-    statement.close();
-  }
-}
-
-  void _addMissingDeviceColumns() {
-  final columns = db.select('PRAGMA table_info(devices)');
-
-  final existingColumns = columns
-      .map((column) => column['name'] as String)
-      .toSet();
-
-  final newColumns = {
-    'room_name': "TEXT NOT NULL DEFAULT ''",
-    'relay1_name': "TEXT NOT NULL DEFAULT 'Relay 1'",
-    'relay2_name': "TEXT NOT NULL DEFAULT 'Relay 2'",
-    'relay1_state': 'INTEGER NOT NULL DEFAULT 0',
-    'relay2_state': 'INTEGER NOT NULL DEFAULT 0',
-  };
-
-  for (final entry in newColumns.entries) {
-    if (!existingColumns.contains(entry.key)) {
-      db.execute(
-        'ALTER TABLE devices ADD COLUMN ${entry.key} ${entry.value}',
-      );
+      return db.select(
+        'SELECT changes() AS count',
+      ).first['count'] == 1;
+    } finally {
+      statement.close();
     }
   }
-}
+
+  void _addMissingDeviceColumns() {
+    final columns = db.select('PRAGMA table_info(devices)');
+
+    final existingColumns = columns
+        .map((column) => column['name'] as String)
+        .toSet();
+
+    final newColumns = {
+      'room_name': "TEXT NOT NULL DEFAULT ''",
+      'relay': 'INTEGER NOT NULL DEFAULT 2',
+      'relay1_name': "TEXT NOT NULL DEFAULT 'Relay 1'",
+      'relay2_name': "TEXT NOT NULL DEFAULT 'Relay 2'",
+      'relay1_state': 'INTEGER NOT NULL DEFAULT 0',
+      'relay2_state': 'INTEGER NOT NULL DEFAULT 0',
+      'relay3_name': "TEXT NOT NULL DEFAULT 'Relay 3'",
+      'relay4_name': "TEXT NOT NULL DEFAULT 'Relay 4'",
+      'relay3_state': 'INTEGER NOT NULL DEFAULT 0',
+      'relay4_state': 'INTEGER NOT NULL DEFAULT 0',
+    };
+
+    for (final entry in newColumns.entries) {
+      if (!existingColumns.contains(entry.key)) {
+        db.execute(
+          'ALTER TABLE devices ADD COLUMN ${entry.key} ${entry.value}',
+        );
+      }
+    }
+  }
 
   // ==========================================
   // CLOSE DATABASE
