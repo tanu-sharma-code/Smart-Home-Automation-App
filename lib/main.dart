@@ -1419,7 +1419,7 @@ final Future<Map<String, String>?> Function(String deviceId)?
   State<DeviceDetailsPage> createState() => _DeviceDetailsPageState();
 }
 
-class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
+class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindingObserver {
   Timer? deviceDetailsSyncTimer;
   bool isSyncingDeviceDetails = false;
 
@@ -1442,17 +1442,28 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
 
   List<BluetoothService> bleDiscoveredServices = [];
 
+  Timer? _autoReconnectTimer;
+  bool _userManuallyDisconnected = false;
+
   int get relayCount => int.tryParse(widget.device['relay'] ?? '4') ?? 4;
   String get deviceMac =>
-      widget.device['MAC'] ?? widget.device['address'] ?? '';
-  bool get isBleDevice =>
-      (widget.device['type'] ?? '').toLowerCase().contains('ble') ||
-      (widget.device['type'] ?? '').toLowerCase().contains('bluetooth') ||
-      deviceMac.contains(':');
+      widget.device['MAC'] ?? widget.device['mac'] ?? widget.device['address'] ?? '';
+  bool get isBleDevice {
+    final type = (widget.device['type'] ?? '').toLowerCase();
+    if (type.contains('ble') || type.contains('bluetooth')) return true;
+    final mac = deviceMac.trim();
+    if (mac.contains(':')) return true;
+    if (RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+        .hasMatch(mac)) {
+      return true;
+    }
+    return false;
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     final count = relayCount;
     final maxR = count > 4 ? count : 4;
@@ -1475,19 +1486,56 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
       );
     }
 
-    if (isBleDevice && deviceMac.isNotEmpty) {
+    if (isBleDevice) {
       _setupBle();
+
+      // Continuous auto-connect loop while on this device screen:
+      // If not connected and not currently connecting and user has not manually disconnected,
+      // automatically attempt connection every 4 seconds.
+      _autoReconnectTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
+        if (!mounted) return;
+        if (isBleDevice && !isConnected && !isConnecting && !_userManuallyDisconnected) {
+          debugPrint('DeviceDetailsPage: Auto-connecting to BLE...');
+          connectToBle(isAutoConnect: true);
+        }
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      // When phone is backgrounded or screen locks, disconnect BLE so another phone can communicate
+      debugPrint('DeviceDetailsPage: App paused. Releasing BLE for other phones.');
+      _disconnectBle(isBackgroundPause: true);
+    } else if (state == AppLifecycleState.resumed) {
+      debugPrint('DeviceDetailsPage: App resumed. Resuming auto-connect.');
+      if (isBleDevice && !_userManuallyDisconnected && !isConnected && !isConnecting) {
+        connectToBle(isAutoConnect: true);
+      }
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoReconnectTimer?.cancel();
+    deviceDetailsSyncTimer?.cancel();
+    _connectionSubscription?.cancel();
     for (final sub in _bleSubscriptions) {
       sub.cancel();
     }
     _bleSubscriptions.clear();
-    _connectionSubscription?.cancel();
-    deviceDetailsSyncTimer?.cancel();
+
+    // Cleanly disconnect from BLE peripheral on exit so other phone can connect immediately
+    if (bleDevice != null) {
+      try {
+        bleDevice!.disconnect();
+      } catch (e) {
+        debugPrint('DeviceDetailsPage dispose disconnect error: $e');
+      }
+    }
+
     super.dispose();
   }
 
@@ -1550,28 +1598,74 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
   // ========================================================
   // BLE CONNECTION MANAGEMENT
   // ========================================================
-  Future<void> _setupBle() async {
-    final mac = deviceMac.trim();
-    if (mac.isEmpty) return;
+  Future<void> _disconnectBle({bool isBackgroundPause = false}) async {
+    for (final sub in _bleSubscriptions) {
+      try {
+        await sub.cancel();
+      } catch (_) {}
+    }
+    _bleSubscriptions.clear();
 
-    try {
-      bleDevice = BluetoothDevice.fromId(mac);
+    if (bleDevice != null) {
+      try {
+        await bleDevice!.disconnect().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        );
+      } catch (e) {
+        debugPrint('BLE disconnect error: $e');
+      }
+    }
 
-      _connectionSubscription = bleDevice!.connectionState.listen((state) {
-        if (!mounted) return;
-        setState(() {
-          isConnected = state == BluetoothConnectionState.connected;
-          if (isConnected) {
-            connectionStatus = 'Connected';
-            isConnecting = false;
-          } else {
-            connectionStatus = isConnecting ? 'Connecting...' : 'Disconnected';
-            bleWriteCharacteristic = null;
-          }
-        });
+    if (!mounted) return;
+    setState(() {
+      isConnected = false;
+      isConnecting = false;
+      bleWriteCharacteristic = null;
+      connectionStatus = isBackgroundPause ? 'Paused (Background)' : 'Disconnected';
+    });
+  }
+
+  void _listenToConnectionState(BluetoothDevice device) {
+    _connectionSubscription?.cancel();
+    _connectionSubscription = device.connectionState.listen((state) {
+      if (!mounted) return;
+      setState(() {
+        isConnected = state == BluetoothConnectionState.connected;
+        if (isConnected) {
+          connectionStatus = 'Connected & Ready';
+          isConnecting = false;
+        } else {
+          connectionStatus = isConnecting ? 'Connecting...' : 'Disconnected';
+          bleWriteCharacteristic = null;
+        }
       });
 
-      await connectToBle();
+      // If connection dropped unexpectedly while on this screen, attempt auto-reconnect
+      if (state == BluetoothConnectionState.disconnected &&
+          !_userManuallyDisconnected &&
+          !isConnecting) {
+        Future.delayed(const Duration(milliseconds: 500), () {
+          if (mounted && !isConnected && !isConnecting && !_userManuallyDisconnected) {
+            connectToBle(isAutoConnect: true);
+          }
+        });
+      }
+    });
+  }
+
+  Future<void> _setupBle() async {
+    final mac = deviceMac.trim();
+    try {
+      if (mac.isNotEmpty) {
+        final isValidDirectId = !Platform.isIOS || !mac.contains(':');
+        if (isValidDirectId) {
+          bleDevice = BluetoothDevice.fromId(mac);
+          _listenToConnectionState(bleDevice!);
+        }
+      }
+
+      await connectToBle(isAutoConnect: true);
     } catch (e) {
       debugPrint('Error setting up BLE device: $e');
       if (mounted) {
@@ -1582,26 +1676,183 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
     }
   }
 
-  Future<void> connectToBle() async {
-    if (bleDevice == null || isConnecting) return;
+  Future<BluetoothDevice?> _findDeviceViaScan() async {
+    try {
+      final mac = deviceMac.trim().toLowerCase();
+      final targetName = (widget.device['name'] ?? widget.device['device_name'] ?? '').trim().toLowerCase();
+
+      // Check connected devices in system first
+      try {
+        final connectedList = FlutterBluePlus.connectedDevices;
+        for (final dev in connectedList) {
+          final devId = dev.remoteId.str.trim().toLowerCase();
+          final devName = dev.platformName.trim().toLowerCase();
+          if ((mac.isNotEmpty && devId == mac) ||
+              (targetName.isNotEmpty && devName == targetName)) {
+            return dev;
+          }
+        }
+      } catch (_) {}
+
+      if (!FlutterBluePlus.isScanningNow) {
+        await FlutterBluePlus.startScan(timeout: const Duration(seconds: 4));
+      }
+
+      final results = await FlutterBluePlus.scanResults.first.timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => <ScanResult>[],
+      );
+
+      for (final r in results) {
+        final devId = r.device.remoteId.str.trim().toLowerCase();
+        final pName = r.device.platformName.trim().toLowerCase();
+        final advName = r.advertisementData.advName.trim().toLowerCase();
+
+        if ((mac.isNotEmpty && devId == mac) ||
+            (targetName.isNotEmpty && (pName == targetName || advName == targetName))) {
+          // Discovered matching device on this platform
+          widget.device['MAC'] = r.device.remoteId.str;
+          return r.device;
+        }
+      }
+    } catch (e) {
+      debugPrint('Scan fallback error: $e');
+    } finally {
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<void> connectToBle({bool isAutoConnect = false}) async {
+    if (isConnecting) return;
+    if (isConnected && bleWriteCharacteristic != null) return;
+
+    if (!isAutoConnect) {
+      _userManuallyDisconnected = false;
+    }
+
+    // 1. Android 12+ Permission check
+    if (Platform.isAndroid) {
+      try {
+        final connectPerm = await Permission.bluetoothConnect.request();
+        final scanPerm = await Permission.bluetoothScan.request();
+        if (!connectPerm.isGranted || !scanPerm.isGranted) {
+          if (mounted) {
+            setState(() {
+              isConnecting = false;
+              connectionStatus = 'Bluetooth permission required';
+            });
+            if (!isAutoConnect) {
+              showMessage('Bluetooth permission required to connect to device.');
+            }
+          }
+          return;
+        }
+      } catch (e) {
+        debugPrint('Permission request error: $e');
+      }
+    }
+
+    // 2. Bluetooth Adapter check
+    try {
+      final supported = await FlutterBluePlus.isSupported;
+      if (!supported) {
+        if (mounted) {
+          setState(() {
+            isConnecting = false;
+            connectionStatus = 'BLE not supported';
+          });
+        }
+        return;
+      }
+
+      final adapterState = await FlutterBluePlus.adapterState.first;
+      if (adapterState != BluetoothAdapterState.on) {
+        if (Platform.isAndroid) {
+          try {
+            await FlutterBluePlus.turnOn();
+          } catch (_) {}
+        }
+        if (mounted) {
+          setState(() {
+            isConnecting = false;
+            connectionStatus = 'Bluetooth is OFF';
+          });
+          if (!isAutoConnect) {
+            showMessage('Please turn on Bluetooth to connect.');
+          }
+        }
+        return;
+      }
+    } catch (e) {
+      debugPrint('Adapter check error: $e');
+    }
 
     setState(() {
       isConnecting = true;
-      connectionStatus = 'Connecting...';
+      connectionStatus = isAutoConnect ? 'Auto-connecting...' : 'Connecting...';
     });
 
     try {
-      final state = await bleDevice!.connectionState.first;
-      if (state != BluetoothConnectionState.connected) {
-        await bleDevice!.connect(
-          license: License.nonprofit,
-          timeout: const Duration(seconds: 12),
-          autoConnect: false,
+      final mac = deviceMac.trim();
+      BluetoothDevice? targetDevice = bleDevice;
+
+      final canUseDirectId = mac.isNotEmpty && (!Platform.isIOS || !mac.contains(':'));
+      if (targetDevice == null && canUseDirectId) {
+        try {
+          targetDevice = BluetoothDevice.fromId(mac);
+          bleDevice = targetDevice;
+          _listenToConnectionState(targetDevice);
+        } catch (e) {
+          debugPrint('Error creating device fromId: $e');
+        }
+      }
+
+      // If direct ID is not usable on this OS (e.g. cross-platform MAC/UUID mismatch) or null, scan to find it
+      if (targetDevice == null || !canUseDirectId) {
+        targetDevice = await _findDeviceViaScan();
+        if (targetDevice != null) {
+          bleDevice = targetDevice;
+          _listenToConnectionState(targetDevice);
+        }
+      }
+
+      if (targetDevice == null) {
+        throw Exception(
+          'Device not found. Make sure it is powered on and in range.',
         );
       }
 
+      final state = await targetDevice.connectionState.first;
+      if (state != BluetoothConnectionState.connected) {
+        try {
+          await targetDevice.connect(
+            license: License.nonprofit,
+            timeout: const Duration(seconds: 8),
+            autoConnect: false,
+          );
+        } catch (directConnError) {
+          debugPrint('Direct connect failed ($directConnError), trying scan fallback...');
+          final scanned = await _findDeviceViaScan();
+          if (scanned != null) {
+            targetDevice = scanned;
+            bleDevice = targetDevice;
+            _listenToConnectionState(targetDevice);
+            await targetDevice.connect(
+              license: License.nonprofit,
+              timeout: const Duration(seconds: 8),
+              autoConnect: false,
+            );
+          } else {
+            rethrow;
+          }
+        }
+      }
+
       // Discover GATT services to locate writeable and status-reporting characteristics
-      final services = await bleDevice!.discoverServices();
+      final services = await targetDevice.discoverServices();
       BluetoothCharacteristic? writeChar;
 
       // Cancel previous subscriptions if reconnecting
@@ -1697,11 +1948,13 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
             : 'Connected (No write characteristic)';
       });
 
-      if (writeChar != null) {
-        showMessage('BLE connected. Ready to control relays.');
-      } else {
-        showMessage(
-            'Connected to device, but no writable characteristic found.');
+      if (!isAutoConnect) {
+        if (writeChar != null) {
+          showMessage('BLE connected. Ready to control relays.');
+        } else {
+          showMessage(
+              'Connected to device, but no writable characteristic found.');
+        }
       }
     } catch (e) {
       debugPrint('BLE connect error: $e');
@@ -1711,8 +1964,11 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> {
           isConnecting = false;
           connectionStatus = 'Connection failed';
         });
-        showMessage(
-            'Failed to connect to BLE device. Make sure it is in range.');
+        if (!isAutoConnect) {
+          showMessage(
+            'Failed to connect to BLE device. If using two phones, make sure the other phone has disconnected or closed the app.',
+          );
+        }
       }
     }
   }
@@ -2184,9 +2440,26 @@ Future<void> editDeviceDetails() async {
               height: 20,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          else
+          else ...[
+            if (isConnected)
+              TextButton.icon(
+                onPressed: () {
+                  _userManuallyDisconnected = true;
+                  _disconnectBle();
+                  showMessage('BLE disconnected. Other phone can now connect.');
+                },
+                icon: const Icon(
+                  Icons.bluetooth_disabled,
+                  size: 18,
+                  color: Colors.redAccent,
+                ),
+                label: const Text(
+                  'Disconnect',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
             TextButton.icon(
-              onPressed: connectToBle,
+              onPressed: () => connectToBle(isAutoConnect: false),
               icon: Icon(
                 isConnected ? Icons.refresh : Icons.bluetooth_connected,
                 size: 18,
@@ -2197,6 +2470,7 @@ Future<void> editDeviceDetails() async {
                 style: const TextStyle(color: Color(0xFFC4B5FD)),
               ),
             ),
+          ],
         ],
       ),
     );
@@ -2596,6 +2870,13 @@ class _ConfigurePageState extends State<ConfigurePage> {
   void dispose() {
     nameController.dispose();
     roomController.dispose();
+    if (connectedBleDevice != null) {
+      try {
+        connectedBleDevice!.disconnect();
+      } catch (e) {
+        debugPrint('ConfigurePage dispose disconnect error: $e');
+      }
+    }
     super.dispose();
   }
 
@@ -3111,6 +3392,15 @@ class _ConfigurePageState extends State<ConfigurePage> {
         : selectedType == 'Bluetooth BLE'
             ? (selectedBleAddress ?? '')
             : '';
+
+    // Disconnect BLE so DeviceDetailsPage or other phones can cleanly establish connection
+    if (connectedBleDevice != null) {
+      try {
+        connectedBleDevice!.disconnect();
+      } catch (e) {
+        debugPrint('saveDevice disconnect error: $e');
+      }
+    }
 
     Navigator.of(context).pop<Map<String, String>>({
       'id': uuid.v4(),
