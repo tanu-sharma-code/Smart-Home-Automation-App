@@ -1676,53 +1676,71 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     }
   }
 
-  Future<BluetoothDevice?> _findDeviceViaScan() async {
-    try {
-      final mac = deviceMac.trim().toLowerCase();
-      final targetName = (widget.device['name'] ?? widget.device['device_name'] ?? '').trim().toLowerCase();
+  Future<BluetoothDevice?> _scanAndFindDevice({Duration timeout = const Duration(seconds: 5)}) async {
+    final mac = deviceMac.trim().toLowerCase();
+    final targetName = (widget.device['name'] ?? widget.device['device_name'] ?? '').trim().toLowerCase();
 
-      // Check connected devices in system first
-      try {
-        final connectedList = FlutterBluePlus.connectedDevices;
-        for (final dev in connectedList) {
-          final devId = dev.remoteId.str.trim().toLowerCase();
-          final devName = dev.platformName.trim().toLowerCase();
-          if ((mac.isNotEmpty && devId == mac) ||
-              (targetName.isNotEmpty && devName == targetName)) {
-            return dev;
+    // 1. Check already connected devices in system first
+    try {
+      final connectedList = FlutterBluePlus.connectedDevices;
+      for (final dev in connectedList) {
+        final devId = dev.remoteId.str.trim().toLowerCase();
+        final devName = dev.platformName.trim().toLowerCase();
+        if ((mac.isNotEmpty && devId == mac) ||
+            (targetName.isNotEmpty && devName == targetName)) {
+          return dev;
+        }
+      }
+    } catch (_) {}
+
+    // 2. Scan and listen to scanResults stream until match is found
+    BluetoothDevice? foundDevice;
+    StreamSubscription? scanSub;
+    final completer = Completer<BluetoothDevice?>();
+
+    try {
+      scanSub = FlutterBluePlus.scanResults.listen((results) {
+        for (final r in results) {
+          final devId = r.device.remoteId.str.trim().toLowerCase();
+          final pName = r.device.platformName.trim().toLowerCase();
+          final advName = r.advertisementData.advName.trim().toLowerCase();
+
+          final matchesMac = mac.isNotEmpty && devId == mac;
+          final matchesName = targetName.isNotEmpty &&
+              (pName == targetName || advName == targetName);
+
+          if (matchesMac || matchesName) {
+            foundDevice = r.device;
+            // Update in-memory ID if platform ID differs (e.g. iOS UUID)
+            widget.device['MAC'] = r.device.remoteId.str;
+            if (!completer.isCompleted) {
+              completer.complete(r.device);
+            }
+            break;
           }
         }
-      } catch (_) {}
+      });
 
       if (!FlutterBluePlus.isScanningNow) {
-        await FlutterBluePlus.startScan(timeout: const Duration(seconds: 4));
+        await FlutterBluePlus.startScan(timeout: timeout);
       }
 
-      final results = await FlutterBluePlus.scanResults.first.timeout(
-        const Duration(seconds: 4),
-        onTimeout: () => <ScanResult>[],
-      );
-
-      for (final r in results) {
-        final devId = r.device.remoteId.str.trim().toLowerCase();
-        final pName = r.device.platformName.trim().toLowerCase();
-        final advName = r.advertisementData.advName.trim().toLowerCase();
-
-        if ((mac.isNotEmpty && devId == mac) ||
-            (targetName.isNotEmpty && (pName == targetName || advName == targetName))) {
-          // Discovered matching device on this platform
-          widget.device['MAC'] = r.device.remoteId.str;
-          return r.device;
-        }
-      }
+      await Future.any([
+        completer.future,
+        Future.delayed(timeout),
+      ]);
     } catch (e) {
-      debugPrint('Scan fallback error: $e');
+      debugPrint('Scan error: $e');
     } finally {
+      await scanSub?.cancel();
       try {
-        await FlutterBluePlus.stopScan();
+        if (FlutterBluePlus.isScanningNow) {
+          await FlutterBluePlus.stopScan();
+        }
       } catch (_) {}
     }
-    return null;
+
+    return foundDevice;
   }
 
   Future<void> connectToBle({bool isAutoConnect = false}) async {
@@ -1810,49 +1828,57 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
         }
       }
 
-      // If direct ID is not usable on this OS (e.g. cross-platform MAC/UUID mismatch) or null, scan to find it
-      if (targetDevice == null || !canUseDirectId) {
-        targetDevice = await _findDeviceViaScan();
-        if (targetDevice != null) {
+      // Check current connection state
+      BluetoothConnectionState currentState = BluetoothConnectionState.disconnected;
+      if (targetDevice != null) {
+        try {
+          currentState = await targetDevice.connectionState.first;
+        } catch (_) {}
+      }
+
+      if (currentState != BluetoothConnectionState.connected) {
+        bool connected = false;
+
+        // Try direct connect first if direct ID is plausible
+        if (targetDevice != null && canUseDirectId) {
+          try {
+            await targetDevice.connect(
+              license: License.nonprofit,
+              timeout: const Duration(seconds: 4),
+              autoConnect: false,
+            );
+            connected = true;
+          } catch (directConnError) {
+            debugPrint('Direct connect failed ($directConnError), falling back to active scan...');
+          }
+        }
+
+        // If direct connect failed, scan to locate and prime Android/iOS radio cache
+        if (!connected) {
+          targetDevice = await _scanAndFindDevice(timeout: const Duration(seconds: 5));
+          if (targetDevice == null) {
+            throw Exception('Device not found. Make sure it is powered on and in range.');
+          }
+
           bleDevice = targetDevice;
           _listenToConnectionState(targetDevice);
-        }
-      }
 
-      if (targetDevice == null) {
-        throw Exception(
-          'Device not found. Make sure it is powered on and in range.',
-        );
-      }
+          if (Platform.isAndroid) {
+            try {
+              await targetDevice.clearGattCache();
+            } catch (_) {}
+          }
 
-      final state = await targetDevice.connectionState.first;
-      if (state != BluetoothConnectionState.connected) {
-        try {
           await targetDevice.connect(
             license: License.nonprofit,
             timeout: const Duration(seconds: 8),
             autoConnect: false,
           );
-        } catch (directConnError) {
-          debugPrint('Direct connect failed ($directConnError), trying scan fallback...');
-          final scanned = await _findDeviceViaScan();
-          if (scanned != null) {
-            targetDevice = scanned;
-            bleDevice = targetDevice;
-            _listenToConnectionState(targetDevice);
-            await targetDevice.connect(
-              license: License.nonprofit,
-              timeout: const Duration(seconds: 8),
-              autoConnect: false,
-            );
-          } else {
-            rethrow;
-          }
         }
       }
 
       // Discover GATT services to locate writeable and status-reporting characteristics
-      final services = await targetDevice.discoverServices();
+      final services = await targetDevice!.discoverServices();
       BluetoothCharacteristic? writeChar;
 
       // Cancel previous subscriptions if reconnecting
@@ -2436,41 +2462,20 @@ Future<void> editDeviceDetails() async {
           ),
           if (isConnecting)
             const SizedBox(
-              width: 20,
-              height: 20,
+              width: 24,
+              height: 24,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          else ...[
-            if (isConnected)
-              TextButton.icon(
-                onPressed: () {
-                  _userManuallyDisconnected = true;
-                  _disconnectBle();
-                  showMessage('BLE disconnected. Other phone can now connect.');
-                },
-                icon: const Icon(
-                  Icons.bluetooth_disabled,
-                  size: 18,
-                  color: Colors.redAccent,
-                ),
-                label: const Text(
-                  'Disconnect',
-                  style: TextStyle(color: Colors.redAccent),
-                ),
-              ),
-            TextButton.icon(
+          else
+            IconButton(
+              tooltip: isConnected ? 'Reconnect' : 'Connect',
               onPressed: () => connectToBle(isAutoConnect: false),
               icon: Icon(
                 isConnected ? Icons.refresh : Icons.bluetooth_connected,
-                size: 18,
+                size: 22,
                 color: const Color(0xFFC4B5FD),
               ),
-              label: Text(
-                isConnected ? 'Reconnect' : 'Connect',
-                style: const TextStyle(color: Color(0xFFC4B5FD)),
-              ),
             ),
-          ],
         ],
       ),
     );
