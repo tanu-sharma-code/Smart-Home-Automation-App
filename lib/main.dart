@@ -110,10 +110,36 @@ class SmartHomeApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Smart Home',
+      themeMode: ThemeMode.system,
       theme: ThemeData(
+        brightness: Brightness.light,
+        useMaterial3: true,
+        fontFamily: 'Roboto',
+        scaffoldBackgroundColor: const Color(0xFFF4F5F9),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.white,
+          foregroundColor: Color(0xFF0F172A),
+          elevation: 0,
+        ),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF6D4AFF),
+          brightness: Brightness.light,
+        ),
+      ),
+      darkTheme: ThemeData(
         brightness: Brightness.dark,
         useMaterial3: true,
         fontFamily: 'Roboto',
+        scaffoldBackgroundColor: const Color(0xFF080E28),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF17143D),
+          foregroundColor: Colors.white,
+          elevation: 0,
+        ),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF6D4AFF),
+          brightness: Brightness.dark,
+        ),
       ),
       home: const LoginScreen(),
     );
@@ -682,6 +708,92 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
+// PRESSABLE ANIMATION WIDGET
+class AnimatedPressable extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final double scaleFactor;
+
+  const AnimatedPressable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.scaleFactor = 0.96,
+  });
+
+  @override
+  State<AnimatedPressable> createState() => _AnimatedPressableState();
+}
+
+class _AnimatedPressableState extends State<AnimatedPressable>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+  late Animation<double> _scaleAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 100),
+      reverseDuration: const Duration(milliseconds: 140),
+    );
+    _scaleAnimation = Tween<double>(
+      begin: 1.0,
+      end: widget.scaleFactor,
+    ).animate(CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeInOut,
+    ));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onTapDown(TapDownDetails details) {
+    if (widget.onTap != null || widget.onLongPress != null) {
+      _controller.forward();
+    }
+  }
+
+  void _onTapUp(TapUpDetails details) {
+    if (widget.onTap != null || widget.onLongPress != null) {
+      _controller.reverse();
+    }
+  }
+
+  void _onTapCancel() {
+    if (widget.onTap != null || widget.onLongPress != null) {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: _onTapDown,
+      onTapUp: _onTapUp,
+      onTapCancel: _onTapCancel,
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedBuilder(
+        animation: _scaleAnimation,
+        builder: (context, child) => Transform.scale(
+          scale: _scaleAnimation.value,
+          child: child,
+        ),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 // HOME PAGE
 class HomeScreen extends StatefulWidget {
   final String homeId;
@@ -906,8 +1018,24 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                   ))
               .toList();
 
-          // Keep locally saved relay labels when the same backend device exists.
-          
+          // Preserve locally known roomName if backend returned empty
+          for (final sDev in serverDevices) {
+            final sId = sDev['deviceId'] ?? '';
+            final sMac = sDev['MAC'] ?? '';
+            final localMatch = devices.firstWhere(
+              (d) =>
+                  (sId.isNotEmpty && d['deviceId'] == sId) ||
+                  (sMac.isNotEmpty && d['MAC'] == sMac),
+              orElse: () => {},
+            );
+            if (localMatch.isNotEmpty) {
+              if ((sDev['roomName'] == null || sDev['roomName']!.isEmpty) &&
+                  (localMatch['roomName'] != null &&
+                      localMatch['roomName']!.isNotEmpty)) {
+                sDev['roomName'] = localMatch['roomName']!;
+              }
+            }
+          }
 
           if (!mounted) return;
           setState(() {
@@ -991,6 +1119,7 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
         builder: (_) => ConfigurePage(
           token: widget.token,
           baseUrl: baseUrl,
+          existingDevices: devices,
         ),
       ),
     );
@@ -1012,6 +1141,11 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
             'address': device['address'] ?? device['MAC'] ?? '',
             'relay': int.tryParse(device['relay'] ?? '2') ?? 2,
             'connected': device['connected'] == 'true',
+            'roomName': device['roomName'] ?? '',
+            'relay1Name': device['relay1Name'] ?? 'Relay 1',
+            'relay2Name': device['relay2Name'] ?? 'Relay 2',
+            'relay3Name': device['relay3Name'] ?? 'Relay 3',
+            'relay4Name': device['relay4Name'] ?? 'Relay 4',
           }),
         ).timeout(const Duration(seconds: 20));
 
@@ -1041,6 +1175,14 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
     }
 
     // Existing local-only behavior for accounts not yet enabled for device APIs.
+    final localMac = (device['MAC'] ?? device['address'] ?? '').trim().toLowerCase();
+    if (localMac.isNotEmpty &&
+        devices.any((d) =>
+            (d['MAC'] ?? d['address'] ?? '').trim().toLowerCase() == localMac)) {
+      _showMessage('This device is already added to a room.');
+      return;
+    }
+
     setState(() {
       devices.add(device);
     });
@@ -1142,12 +1284,15 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Scaffold(
-      backgroundColor: const Color(0xFF080E28),
+      backgroundColor:
+          isDark ? const Color(0xFF080E28) : const Color(0xFFF4F5F9),
       appBar: AppBar(
         title: const Text('Smart Home'),
-        backgroundColor: const Color(0xFF17143D),
-        foregroundColor: Colors.white,
+        backgroundColor: isDark ? const Color(0xFF17143D) : Colors.white,
+        foregroundColor: isDark ? Colors.white : const Color(0xFF0F172A),
         elevation: 0,
         actions: [
           if (canUseDeviceBackend)
@@ -1156,7 +1301,10 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
               onPressed: isLoadingDevices
                   ? null
                   : () => _fetchDevicesFromBackend(),
-              icon: const Icon(Icons.refresh),
+              icon: Icon(
+                Icons.refresh,
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+              ),
             ),
         ],
       ),
@@ -1166,10 +1314,10 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Welcome Home!',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
                   fontSize: 27,
                   fontWeight: FontWeight.bold,
                 ),
@@ -1177,19 +1325,21 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
               const SizedBox(height: 8),
               Text(
                 'Home ID: ${widget.homeId}',
-                style: const TextStyle(
-                  color: Color(0xFFC7C9E8),
+                style: TextStyle(
+                  color: isDark
+                      ? const Color(0xFFC7C9E8)
+                      : const Color(0xFF64748B),
                   fontSize: 14,
                 ),
               ),
               const SizedBox(height: 24),
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'My Devices',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
                         fontSize: 20,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1198,9 +1348,11 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                   IconButton(
                     tooltip: 'Configure device',
                     onPressed: openConfigurePage,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.add_circle_outline,
-                      color: Color(0xFFC4B5FD),
+                      color: isDark
+                          ? const Color(0xFFC4B5FD)
+                          : const Color(0xFF6D4AFF),
                       size: 30,
                     ),
                   ),
@@ -1219,36 +1371,55 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                             width: double.infinity,
                             padding: const EdgeInsets.all(28),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF17143D),
+                              color: isDark
+                                  ? const Color(0xFF17143D)
+                                  : Colors.white,
                               borderRadius: BorderRadius.circular(24),
                               border: Border.all(
-                                color: const Color(0xFF452078),
+                                color: isDark
+                                    ? const Color(0xFF452078)
+                                    : const Color(0xFFE2E8F0),
                               ),
+                              boxShadow: isDark
+                                  ? null
+                                  : const [
+                                      BoxShadow(
+                                        color: Color(0x0A000000),
+                                        blurRadius: 10,
+                                        offset: Offset(0, 4),
+                                      ),
+                                    ],
                             ),
-                            child: const Column(
+                            child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
                                   Icons.devices_other,
                                   size: 76,
-                                  color: Color(0xFFC4B5FD),
+                                  color: isDark
+                                      ? const Color(0xFFC4B5FD)
+                                      : const Color(0xFF6D4AFF),
                                 ),
-                                SizedBox(height: 18),
+                                const SizedBox(height: 18),
                                 Text(
                                   'No devices added',
                                   style: TextStyle(
-                                    color: Colors.white,
+                                    color: isDark
+                                        ? Colors.white
+                                        : const Color(0xFF0F172A),
                                     fontSize: 22,
                                     fontWeight: FontWeight.bold,
                                   ),
                                   textAlign: TextAlign.center,
                                 ),
-                                SizedBox(height: 10),
+                                const SizedBox(height: 10),
                                 Text(
                                   'Your smart devices will appear here '
                                   'after you configure and save them.',
                                   style: TextStyle(
-                                    color: Color(0xFFC7C9E8),
+                                    color: isDark
+                                        ? const Color(0xFFC7C9E8)
+                                        : const Color(0xFF64748B),
                                     fontSize: 14,
                                   ),
                                   textAlign: TextAlign.center,
@@ -1260,111 +1431,212 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                       : ListView.separated(
                           itemCount: devices.length,
                           separatorBuilder: (_, _) =>
-                              const SizedBox(height: 10),
+                              const SizedBox(height: 14),
                           itemBuilder: (context, index) {
                             final device = devices[index];
-                            final type = device['type'] ?? 'Device';
+                            final roomName = (device['roomName'] ?? '')
+                                    .trim()
+                                    .isNotEmpty
+                                ? device['roomName']!.trim()
+                                : ((device['name'] ?? '').trim().isNotEmpty
+                                    ? device['name']!.trim()
+                                    : 'ROOM ${index + 1}');
+                            final relayCount =
+                                int.tryParse(device['relay'] ?? '2') ?? 2;
 
-                            return Container(
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF17143D),
-                                borderRadius: BorderRadius.circular(18),
-                                border: Border.all(
-                                  color: const Color(0xFF452078),
-                                ),
-                              ),
-                              child: ListTile(
-                                leading: Icon(
-                                  type == 'Wi-Fi'
-                                      ? Icons.wifi
-                                      : Icons.bluetooth,
-                                  color: const Color(0xFFC4B5FD),
-                                  size: 30,
-                                ),
-                                title: Text(
-                                  device['name'] ?? 'Unnamed device',
-                                  style: const TextStyle(color: Colors.white),
-                                ),
-                                subtitle: Text(
-                                  '$type device',
-                                  style: const TextStyle(
-                                    color: Color(0xFFC7C9E8),
+                            return AnimatedPressable(
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => DeviceDetailsPage(
+                                      device:
+                                          Map<String, String>.from(device),
+                                      fetchDeviceFromBackend:
+                                          _fetchSingleDeviceFromBackend,
+                                      onDeviceUpdated:
+                                          (updatedDevice) async {
+                                        final deviceIndex =
+                                            devices.indexWhere(
+                                          (item) =>
+                                              item['deviceId'] ==
+                                              updatedDevice['deviceId'],
+                                        );
+
+                                        if (deviceIndex == -1) return;
+
+                                        setState(() {
+                                          devices[deviceIndex] =
+                                              updatedDevice;
+                                        });
+
+                                        if (!canUseDeviceBackend) {
+                                          await _saveDevices(
+                                              exportToPublicStorage: false);
+                                          return;
+                                        }
+
+                                        try {
+                                          final deviceId =
+                                              updatedDevice['deviceId'];
+
+                                          if (deviceId == null ||
+                                              deviceId.isEmpty) return;
+
+                                          final relayCount = int.tryParse(
+                                                  updatedDevice['relay'] ??
+                                                      '2') ??
+                                              2;
+                                          final payload = <String, dynamic>{
+                                            'name':
+                                                updatedDevice['name'] ?? '',
+                                            'roomName':
+                                                updatedDevice['roomName'] ??
+                                                    '',
+                                            'relay': relayCount,
+                                            'relay1Name':
+                                                updatedDevice['relay1Name'] ??
+                                                    'Relay 1',
+                                            'relay2Name':
+                                                updatedDevice['relay2Name'] ??
+                                                    'Relay 2',
+                                            'relay3Name':
+                                                updatedDevice['relay3Name'] ??
+                                                    'Relay 3',
+                                            'relay4Name':
+                                                updatedDevice['relay4Name'] ??
+                                                    'Relay 4',
+                                            'relay1State': updatedDevice[
+                                                    'relay1State'] ==
+                                                'true',
+                                            'relay2State': updatedDevice[
+                                                    'relay2State'] ==
+                                                'true',
+                                            'relay3State': updatedDevice[
+                                                    'relay3State'] ==
+                                                'true',
+                                            'relay4State': updatedDevice[
+                                                    'relay4State'] ==
+                                                'true',
+                                          };
+
+                                          final response = await http
+                                              .put(
+                                                Uri.parse(
+                                                    '$baseUrl/devices/$deviceId'),
+                                                headers: {
+                                                  'Authorization':
+                                                      'Bearer ${widget.token}',
+                                                  'Content-Type':
+                                                      'application/json',
+                                                },
+                                                body: jsonEncode(payload),
+                                              )
+                                              .timeout(
+                                                  const Duration(seconds: 20));
+
+                                          if (response.statusCode != 200) {
+                                            debugPrint(
+                                              'Update device failed: ${response.statusCode} ${response.body}',
+                                            );
+                                          }
+                                        } catch (error) {
+                                          debugPrint(
+                                              'Update device error: $error');
+                                        }
+
+                                        await _saveDevices(
+                                            exportToPublicStorage: false);
+                                      },
+                                      onDeleteDevice: () async {
+                                        await _deleteDevice(index);
+                                      },
+                                    ),
                                   ),
+                                );
+                              },
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 24,
                                 ),
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => DeviceDetailsPage(
-                                        device: Map<String, String>.from(device),
-                                          fetchDeviceFromBackend: _fetchSingleDeviceFromBackend,
-                                       onDeviceUpdated: (updatedDevice) async {
-  final deviceIndex = devices.indexWhere(
-    (item) => item['deviceId'] == updatedDevice['deviceId'],
-  );
-
-  if (deviceIndex == -1) return;
-
-  setState(() {
-    devices[deviceIndex] = updatedDevice;
-  });
-
-  if (!canUseDeviceBackend) {
-    await _saveDevices(exportToPublicStorage: false);
-    return;
-  }
-
-  try {
-    final deviceId = updatedDevice['deviceId'];
-
-    if (deviceId == null || deviceId.isEmpty) return;
-
-      final relayCount = int.tryParse(updatedDevice['relay'] ?? '2') ?? 2;
-      final payload = <String, dynamic>{
-        'name': updatedDevice['name'] ?? '',
-        'roomName': updatedDevice['roomName'] ?? '',
-        'relay': relayCount,
-        'relay1Name': updatedDevice['relay1Name'] ?? 'Relay 1',
-        'relay2Name': updatedDevice['relay2Name'] ?? 'Relay 2',
-        'relay3Name': updatedDevice['relay3Name'] ?? 'Relay 3',
-        'relay4Name': updatedDevice['relay4Name'] ?? 'Relay 4',
-        'relay1State': updatedDevice['relay1State'] == 'true',
-        'relay2State': updatedDevice['relay2State'] == 'true',
-        'relay3State': updatedDevice['relay3State'] == 'true',
-        'relay4State': updatedDevice['relay4State'] == 'true',
-      };
-
-      final response = await http.put(
-        Uri.parse('$baseUrl/devices/$deviceId'),
-        headers: {
-          'Authorization': 'Bearer ${widget.token}',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 20));
-
-    if (response.statusCode != 200) {
-      debugPrint(
-        'Update device failed: ${response.statusCode} ${response.body}',
-      );
-    }
-  } catch (error) {
-    
-    debugPrint('Update device error: $error');
-  }
-
-  await _saveDevices(exportToPublicStorage: false);
-},
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: isDark
+                                        ? const [
+                                            Color(0xFF211B50),
+                                            Color(0xFF141138),
+                                          ]
+                                        : const [
+                                            Colors.white,
+                                            Color(0xFFF8FAFC),
+                                          ],
+                                  ),
+                                  borderRadius: BorderRadius.circular(22),
+                                  border: Border.all(
+                                    color: isDark
+                                        ? const Color(0xFF4D3885)
+                                        : const Color(0xFFE2E8F0),
+                                    width: 1.5,
+                                  ),
+                                  boxShadow: [
+                                    if (isDark)
+                                      const BoxShadow(
+                                        color: Color(0x226D4AFF),
+                                        blurRadius: 14,
+                                        offset: Offset(0, 5),
+                                      )
+                                    else
+                                      const BoxShadow(
+                                        color: Color(0x0C000000),
+                                        blurRadius: 12,
+                                        offset: Offset(0, 4),
+                                      ),
+                                  ],
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            roomName,
+                                            style: TextStyle(
+                                              color: isDark
+                                                  ? Colors.white
+                                                  : const Color(0xFF0F172A),
+                                              fontSize: 22,
+                                              fontWeight: FontWeight.bold,
+                                              letterSpacing: 0.5,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 14),
+                                          Text(
+                                            'Connections: $relayCount',
+                                            style: TextStyle(
+                                              color: isDark
+                                                  ? const Color(0xFFC7C9E8)
+                                                  : const Color(0xFF64748B),
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                  );
-                                },
-trailing: IconButton(
-                                  tooltip: 'Remove device',
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    color: Colors.white70,
-                                  ),
-                                  onPressed: () => _confirmDeleteDevice(index),
+                                    Icon(
+                                      Icons.arrow_forward_ios_rounded,
+                                      color: isDark
+                                          ? const Color(0xFF8B80F9)
+                                          : const Color(0xFF6D4AFF),
+                                      size: 18,
+                                    ),
+                                  ],
                                 ),
                               ),
                             );
@@ -1372,19 +1644,36 @@ trailing: IconButton(
                         ),
                 ),
               const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: openConfigurePage,
-                  icon: const Icon(Icons.settings),
-                  label: const Text('Configure Device'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF6D4AFF),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 17),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
+              AnimatedPressable(
+                onTap: openConfigurePage,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 17),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF6D4AFF),
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x336D4AFF),
+                        blurRadius: 10,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.settings, color: Colors.white),
+                      SizedBox(width: 8),
+                      Text(
+                        'Configure Device',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1405,14 +1694,16 @@ trailing: IconButton(
 class DeviceDetailsPage extends StatefulWidget {
   final Map<String, String> device;
   final ValueChanged<Map<String, String>> onDeviceUpdated;
-final Future<Map<String, String>?> Function(String deviceId)?
-    fetchDeviceFromBackend;
+  final Future<Map<String, String>?> Function(String deviceId)?
+      fetchDeviceFromBackend;
+  final Future<void> Function()? onDeleteDevice;
 
   const DeviceDetailsPage({
     super.key,
     required this.device,
     required this.onDeviceUpdated,
-        this.fetchDeviceFromBackend,
+    this.fetchDeviceFromBackend,
+    this.onDeleteDevice,
   });
 
   @override
@@ -2069,7 +2360,6 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
 
     // Notify parent to save to local cache & sync confirmed hardware ground truth to backend server
     widget.onDeviceUpdated(Map<String, String>.from(widget.device));
-    showMessage('Device sync: $newRelayCount relays updated from hardware status.');
   }
 
   // ========================================================
@@ -2099,6 +2389,9 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
 
     debugPrint('Transmitting Relay Packet: $packetHex');
 
+    final rTitle = relayNames[relayNumber] ?? 'Relay $relayNumber';
+    showMessage('$rTitle turned ${value ? 'ON' : 'OFF'}');
+
     // 3. Send via BLE if this is a BLE device
     if (isBleDevice) {
       if (bleDevice == null && deviceMac.isNotEmpty) {
@@ -2106,7 +2399,6 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
       }
 
       if (!isConnected || bleWriteCharacteristic == null) {
-        showMessage('Connecting to BLE device before transmitting...');
         await connectToBle();
       }
 
@@ -2118,16 +2410,10 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
             packet,
             withoutResponse: !char.properties.write,
           );
-          showMessage('Sent to Relay $relayNumber: $packetHex');
         } catch (e) {
           debugPrint('BLE packet send error: $e');
-          showMessage('BLE send failed: $e');
         }
-      } else {
-        showMessage('BLE device not connected. Packet: $packetHex');
       }
-    } else {
-      showMessage('Packet generated ($packetHex) for Relay $relayNumber');
     }
   }
 
@@ -2179,6 +2465,54 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
       isSyncingDeviceDetails = false;
     }
   } 
+
+  Future<void> _confirmDelete() async {
+    final displayName = (widget.device['roomName'] ?? '').trim().isNotEmpty
+        ? widget.device['roomName']!.trim()
+        : (widget.device['name'] ?? 'this device');
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF17143D),
+          title: const Text(
+            'Delete device?',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: Text(
+            'Are you sure you want to delete "$displayName"?',
+            style: const TextStyle(color: Color(0xFFC7C9E8)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text(
+                'Cancel',
+                style: TextStyle(color: Color(0xFFC4B5FD)),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true || !mounted) return;
+
+    Navigator.of(context).pop();
+    if (widget.onDeleteDevice != null) {
+      await widget.onDeleteDevice!();
+    }
+  }
+
 Future<void> editDeviceDetails() async {
   var newName =
       widget.device['device_name'] ?? widget.device['name'] ?? '';
@@ -2324,30 +2658,62 @@ Future<void> editDeviceDetails() async {
     );
   }
 
-  Widget detailRow(String label, String value, IconData icon) {
+  static const List<Color> relayPalette = [
+    Color(0xFF00B4D8), // Vibrant Cyan / Sky
+    Color(0xFF8B5CF6), // Purple / Violet
+    Color(0xFFF59E0B), // Warm Amber
+    Color(0xFF10B981), // Emerald Green
+    Color(0xFFEC4899), // Pink / Rose
+    Color(0xFF3B82F6), // Royal Blue
+    Color(0xFFF97316), // Vivid Orange
+    Color(0xFF14B8A6), // Teal
+  ];
+
+  Widget detailRow(String label, String value, IconData icon, bool isDark) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF17143D),
+        color: isDark ? const Color(0xFF17143D) : Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF452078)),
+        border: Border.all(
+          color: isDark ? const Color(0xFF452078) : const Color(0xFFE2E8F0),
+        ),
+        boxShadow: isDark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x08000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
       ),
       child: Row(
         children: [
-          Icon(icon, color: const Color(0xFFC4B5FD), size: 24),
+          Icon(icon,
+              color: isDark
+                  ? const Color(0xFFC4B5FD)
+                  : const Color(0xFF6D4AFF),
+              size: 24),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label, style: const TextStyle(
-                  color: Color(0xFFC7C9E8), fontSize: 13,
-                )),
+                Text(label,
+                    style: TextStyle(
+                      color: isDark
+                          ? const Color(0xFFC7C9E8)
+                          : const Color(0xFF64748B),
+                      fontSize: 13,
+                    )),
                 const SizedBox(height: 5),
-                SelectableText(value.isEmpty ? 'Not available' : value,
-                  style: const TextStyle(
-                    color: Colors.white, fontSize: 15,
+                SelectableText(
+                  value.isEmpty ? 'Not available' : value,
+                  style: TextStyle(
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    fontSize: 15,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -2359,58 +2725,101 @@ Future<void> editDeviceDetails() async {
     );
   }
 
-  Widget relayCard({
+  Widget relayBox({
+    required int relayNumber,
     required String title,
     required bool isOn,
     required ValueChanged<bool> onChanged,
     required VoidCallback onRename,
+    required bool isDark,
   }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF17143D),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF452078)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.electrical_services,
-              color: Color(0xFFC4B5FD), size: 28),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    final relayColor = relayPalette[(relayNumber - 1) % relayPalette.length];
+
+    return AnimatedPressable(
+      onLongPress: onRename,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF17143D) : Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isOn
+                ? relayColor
+                : (isDark ? const Color(0xFF332F64) : const Color(0xFFE2E8F0)),
+            width: isOn ? 2.0 : 1.2,
+          ),
+          boxShadow: [
+            if (isOn)
+              BoxShadow(
+                color: relayColor.withOpacity(0.32),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              )
+            else if (!isDark)
+              const BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 8,
+                offset: Offset(0, 2),
+              ),
+          ],
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned(
+              top: -8,
+              right: -8,
+              child: IconButton(
+                iconSize: 16,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                tooltip: 'Rename $title',
+                icon: Icon(
+                  Icons.edit_outlined,
+                  color: isDark
+                      ? const Color(0xFF8B80F9)
+                      : const Color(0xFF94A3B8),
+                ),
+                onPressed: onRename,
+              ),
+            ),
+            Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Text(title, style: const TextStyle(
-                  color: Colors.white, fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                )),
-                Text(isOn ? 'ON' : 'OFF',
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: isOn ? Colors.greenAccent : const Color(0xFFC7C9E8),
-                    fontSize: 13,
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
+                ),
+                const SizedBox(height: 12),
+                Switch.adaptive(
+                  value: isOn,
+                  activeColor: Colors.white,
+                  activeTrackColor: relayColor,
+                  inactiveThumbColor: isDark
+                      ? const Color(0xFF94A3B8)
+                      : const Color(0xFFCBD5E1),
+                  inactiveTrackColor: isDark
+                      ? const Color(0xFF221F4B)
+                      : const Color(0xFFF1F5F9),
+                  onChanged: onChanged,
                 ),
               ],
             ),
-          ),
-          IconButton(
-            tooltip: 'Rename $title',
-            onPressed: onRename,
-            icon: const Icon(Icons.edit_outlined,
-                color: Color(0xFFC4B5FD)),
-          ),
-          Switch(
-            value: isOn,
-            activeThumbColor: const Color(0xFFC4B5FD),
-            onChanged: onChanged,
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
-  Widget bleStatusCard() {
+
+  Widget bleStatusCard(bool isDark) {
     if (!isBleDevice) return const SizedBox.shrink();
 
     final statusColor = isConnected
@@ -2423,12 +2832,22 @@ Future<void> editDeviceDetails() async {
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF17143D),
+        color: isDark ? const Color(0xFF17143D) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color:
-              isConnected ? const Color(0xFF34D399) : const Color(0xFF452078),
+          color: isConnected
+              ? const Color(0xFF34D399)
+              : (isDark ? const Color(0xFF452078) : const Color(0xFFE2E8F0)),
         ),
+        boxShadow: isDark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x08000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
       ),
       child: Row(
         children: [
@@ -2445,9 +2864,14 @@ Future<void> editDeviceDetails() async {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'BLE Connection Status',
-                  style: TextStyle(color: Color(0xFFC7C9E8), fontSize: 12),
+                  style: TextStyle(
+                    color: isDark
+                        ? const Color(0xFFC7C9E8)
+                        : const Color(0xFF64748B),
+                    fontSize: 12,
+                  ),
                 ),
                 Text(
                   connectionStatus,
@@ -2473,7 +2897,9 @@ Future<void> editDeviceDetails() async {
               icon: Icon(
                 isConnected ? Icons.refresh : Icons.bluetooth_connected,
                 size: 22,
-                color: const Color(0xFFC4B5FD),
+                color: isDark
+                    ? const Color(0xFFC4B5FD)
+                    : const Color(0xFF6D4AFF),
               ),
             ),
         ],
@@ -2481,277 +2907,28 @@ Future<void> editDeviceDetails() async {
     );
   }
 
-  Widget bleUuidInspectorCard() {
-    if (!isBleDevice || bleDiscoveredServices.isEmpty) {
-      return const SizedBox.shrink();
-    }
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0D1B2A),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF1E40AF)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.manage_search_rounded,
-                  color: Color(0xFF60A5FA), size: 18),
-              const SizedBox(width: 8),
-              const Text(
-                'BLE GATT UUID Inspector',
-                style: TextStyle(
-                  color: Color(0xFF93C5FD),
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                '${bleDiscoveredServices.length} service${bleDiscoveredServices.length != 1 ? 's' : ''}',
-                style: const TextStyle(
-                  color: Color(0xFF6B7280),
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...bleDiscoveredServices.map((service) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  margin: const EdgeInsets.only(bottom: 4),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E3A5F),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.hub_outlined,
-                          size: 14, color: Color(0xFF60A5FA)),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: SelectableText(
-                          'SVC: ${service.uuid.toString().toUpperCase()}',
-                          style: const TextStyle(
-                            color: Color(0xFF93C5FD),
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ...service.characteristics.map((c) {
-                  final props = <String>[];
-                  if (c.properties.read) props.add('R');
-                  if (c.properties.write) props.add('W');
-                  if (c.properties.writeWithoutResponse) props.add('WNR');
-                  if (c.properties.notify) props.add('N');
-                  if (c.properties.indicate) props.add('I');
-
-                  final isWritable = c.properties.write ||
-                      c.properties.writeWithoutResponse;
-                  final isSelected =
-                      bleWriteCharacteristic?.uuid == c.uuid;
-
-                  return InkWell(
-                    onTap: isWritable
-                        ? () {
-                            setState(() {
-                              bleWriteCharacteristic = c;
-                              widget.device['char_uuid'] =
-                                  c.uuid.str.toLowerCase();
-                            });
-                            widget.onDeviceUpdated(
-                                Map<String, String>.from(widget.device));
-                            showMessage(
-                                'Selected ${c.uuid.str.toUpperCase()} for commands');
-                          }
-                        : null,
-                    borderRadius: BorderRadius.circular(7),
-                    child: Container(
-                      margin: const EdgeInsets.only(left: 14, bottom: 4),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? const Color(0xFF14532D)
-                            : const Color(0xFF111827),
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(
-                          color: isSelected
-                              ? const Color(0xFF16A34A)
-                              : isWritable
-                                  ? const Color(0xFF374151)
-                                  : Colors.transparent,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'CHAR: ${c.uuid.str.toUpperCase()}',
-                              style: TextStyle(
-                                color: isSelected
-                                    ? Colors.greenAccent
-                                    : isWritable
-                                        ? Colors.white
-                                        : const Color(0xFF6B7280),
-                                fontSize: 11,
-                                fontFamily: 'monospace',
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? const Color(0xFF15803D)
-                                  : const Color(0xFF1F2937),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              props.join('/'),
-                              style: TextStyle(
-                                color: isSelected
-                                    ? Colors.white
-                                    : const Color(0xFF9CA3AF),
-                                fontSize: 9,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          if (isSelected) ...[
-                            const SizedBox(width: 6),
-                            const Icon(Icons.check_circle,
-                                size: 14, color: Colors.greenAccent),
-                          ] else if (isWritable) ...[
-                            const SizedBox(width: 6),
-                            const Text(
-                              'TAP TO USE',
-                              style: TextStyle(
-                                color: Color(0xFF818CF8),
-                                fontSize: 9,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-                const SizedBox(height: 6),
-              ],
-            );
-          }),
-          const Text(
-            'W = Write  WNR = Write No Response  R = Read  N = Notify  I = Indicate\n'
-            '🟢 Green = currently active write characteristic\n'
-            '👉 Tap any writable (W / WNR) characteristic to switch to it!',
-            style:
-                TextStyle(color: Color(0xFF93C5FD), fontSize: 11, height: 1.4),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget packetInspectorCard() {
-    if (lastSentPacketHex == null) return const SizedBox.shrink();
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF10193E),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF6366F1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.send_rounded,
-                  color: Color(0xFF818CF8), size: 18),
-              const SizedBox(width: 8),
-              const Text(
-                'Last Transmitted 7-Byte Packet',
-                style: TextStyle(
-                  color: Color(0xFFC7C9E8),
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const Spacer(),
-              if (lastSentInfo != null)
-                Text(
-                  lastSentInfo!,
-                  style: const TextStyle(
-                    color: Colors.greenAccent,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF080E28),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: SelectableText(
-              lastSentPacketHex!,
-              style: const TextStyle(
-                color: Color(0xFF67E8F9),
-                fontSize: 16,
-                letterSpacing: 2,
-                fontFamily: 'monospace',
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Format: [AB] [Relay#] [0A] [0000/0001] [CRC-16 Modbus (Low, High)]',
-            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-          ),
-        ],
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final deviceName =
         widget.device['device_name'] ?? widget.device['name'] ?? 'Unknown';
-    final macAddress =
-        widget.device['MAC'] ?? widget.device['address'] ?? '';
 
     return Scaffold(
-      backgroundColor: const Color(0xFF080E28),
+      backgroundColor:
+          isDark ? const Color(0xFF080E28) : const Color(0xFFF4F5F9),
       appBar: AppBar(
         title: const Text('Device Details'),
-        backgroundColor: const Color(0xFF17143D),
-        foregroundColor: Colors.white,
+        backgroundColor: isDark ? const Color(0xFF17143D) : Colors.white,
+        foregroundColor: isDark ? Colors.white : const Color(0xFF0F172A),
         elevation: 0,
         actions: [
+          IconButton(
+            tooltip: 'Delete room',
+            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+            onPressed: _confirmDelete,
+          ),
           IconButton(
             tooltip: 'Edit device and room name',
             onPressed: editDeviceDetails,
@@ -2764,71 +2941,74 @@ Future<void> editDeviceDetails() async {
           padding: const EdgeInsets.all(20),
           children: [
             // BLE Connection Status Card
-            bleStatusCard(),
+            bleStatusCard(isDark),
 
-            // UUID Inspector — shows all GATT services & characteristics
-            bleUuidInspectorCard(),
-
-            // Inspector showing last sent 7-byte packet
-            packetInspectorCard(),
-
-            const Icon(Icons.memory, size: 64, color: Color(0xFFC4B5FD)),
+            Icon(
+              Icons.memory,
+              size: 64,
+              color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D4AFF),
+            ),
             const SizedBox(height: 12),
-            Text(deviceName, textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white, fontSize: 24,
+            Text(
+              deviceName,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                fontSize: 24,
                 fontWeight: FontWeight.bold,
               ),
             ),
             const SizedBox(height: 24),
-            detailRow('Device Name', deviceName, Icons.devices),
             detailRow(
               'Room Name',
-              widget.device['roomName'] ?? '',
+              (widget.device['roomName'] ?? '').trim().isNotEmpty
+                  ? widget.device['roomName']!.trim()
+                  : 'Not set',
               Icons.meeting_room_outlined,
+              isDark,
             ),
-            detailRow('MAC Address', macAddress, Icons.bluetooth),
-            detailRow('Connection Type',
-                widget.device['type'] ?? 'Not available', Icons.cable),
-            detailRow('Relay Count', widget.device['relay'] ?? '2',
-                Icons.electrical_services),
-            const SizedBox(height: 8),
-            const Text('Relay Controls', style: TextStyle(
-              color: Colors.white, fontSize: 20,
-              fontWeight: FontWeight.w600,
-            )),
+            detailRow(
+              'Relay Count',
+              widget.device['relay'] ?? '2',
+              Icons.electrical_services,
+              isDark,
+            ),
             const SizedBox(height: 12),
-            for (int i = 1; i <= relayCount; i++) ...[
-              relayCard(
-                title: relayNames[i] ?? 'Relay $i',
-                isOn: relayStates[i] ?? false,
-                onChanged: (value) => _handleRelayToggle(i, value),
-                onRename: () => renameRelay(relayNumber: i),
-              ),
-              const SizedBox(height: 8),
-            ],
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0x3317143D),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF332F64)),
-              ),
-              child: const Text(
-                '⚡ Protocol: Toggling sends a 7-byte packet over BLE:\n'
-                '• Byte 0: 0xAB (Header)\n'
-                '• Byte 1: Relay # (0x01, 0x02, ...)\n'
-                '• Byte 2: 0x0A (Opcode)\n'
-                '• Bytes 3-4: 0x00 0x00 (OFF) or 0x00 0x01 (ON)\n'
-                '• Bytes 5-6: CRC-16 Modbus (Low, High)',
-                style: TextStyle(
-                  color: Color(0xFFC7C9E8),
-                  fontSize: 12,
-                  height: 1.5,
-                ),
+            Text(
+              'Relay Controls',
+              style: TextStyle(
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
               ),
             ),
+            const SizedBox(height: 14),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 14,
+                childAspectRatio: 1.15,
+              ),
+              itemCount: relayCount,
+              itemBuilder: (context, gridIndex) {
+                final relayNumber = gridIndex + 1;
+                final rName = relayNames[relayNumber] ?? 'Relay $relayNumber';
+                final isOn = relayStates[relayNumber] ?? false;
+
+                return relayBox(
+                  relayNumber: relayNumber,
+                  title: rName,
+                  isOn: isOn,
+                  onChanged: (value) => _handleRelayToggle(relayNumber, value),
+                  onRename: () => renameRelay(relayNumber: relayNumber),
+                  isDark: isDark,
+                );
+              },
+            ),
+            const SizedBox(height: 20),
           ],
         ),
       ),
@@ -2840,11 +3020,13 @@ Future<void> editDeviceDetails() async {
 class ConfigurePage extends StatefulWidget {
   final String? token;
   final String? baseUrl;
+  final List<Map<String, String>>? existingDevices;
 
   const ConfigurePage({
     super.key,
     this.token,
     this.baseUrl,
+    this.existingDevices,
   });
 
   @override
@@ -2870,6 +3052,57 @@ class _ConfigurePageState extends State<ConfigurePage> {
   String? selectedWiFiAddress;
   int? selectedWiFiPort;
   bool isConnectingWiFi = false;
+
+  bool _isDeviceAlreadyAdded(String? address) {
+    if (address == null || address.trim().isEmpty || widget.existingDevices == null) {
+      return false;
+    }
+    final clean = address.trim().toLowerCase();
+    return widget.existingDevices!.any((dev) {
+      final m = (dev['MAC'] ?? dev['mac'] ?? dev['address'] ?? '').trim().toLowerCase();
+      return m.isNotEmpty && m == clean;
+    });
+  }
+
+  Map<String, String>? _getExistingDevice(String? address) {
+    if (address == null || address.trim().isEmpty || widget.existingDevices == null) {
+      return null;
+    }
+    final clean = address.trim().toLowerCase();
+    for (final dev in widget.existingDevices!) {
+      final m = (dev['MAC'] ?? dev['mac'] ?? dev['address'] ?? '').trim().toLowerCase();
+      if (m.isNotEmpty && m == clean) return dev;
+    }
+    return null;
+  }
+
+  String _getNextRoomName() {
+    final usedNumbers = <int>{};
+    final roomRegex = RegExp(r'^ROOM\s*(\d+)$', caseSensitive: false);
+
+    if (widget.existingDevices != null) {
+      for (final dev in widget.existingDevices!) {
+        final rName = (dev['roomName'] ?? dev['room'] ?? '').trim();
+        final match = roomRegex.firstMatch(rName);
+        if (match != null) {
+          final num = int.tryParse(match.group(1)!);
+          if (num != null) usedNumbers.add(num);
+        }
+      }
+    }
+
+    int nextNum = 1;
+    while (usedNumbers.contains(nextNum)) {
+      nextNum++;
+    }
+    return 'ROOM $nextNum';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    roomController.text = _getNextRoomName();
+  }
 
   @override
   void dispose() {
@@ -3113,6 +3346,12 @@ class _ConfigurePageState extends State<ConfigurePage> {
       showMessage('Device ka network address nahi mila.');
       return;
     }
+    final existing = _getExistingDevice(ip);
+    if (existing != null) {
+      final room = existing['roomName'] ?? existing['room'] ?? 'another room';
+      showMessage('This device is already added in "$room".');
+      return;
+    }
     setState(() => isConnectingWiFi = true);
     Socket? socket;
     try {
@@ -3122,6 +3361,9 @@ class _ConfigurePageState extends State<ConfigurePage> {
         selectedWiFiAddress = ip;
         selectedWiFiPort = port;
         nameController.text = 'Wi-Fi Device ($ip)';
+        if (roomController.text.trim().isEmpty) {
+          roomController.text = _getNextRoomName();
+        }
       });
       showMessage('Device reachable hai! Ab Save Device dabao.');
     } catch (error) {
@@ -3133,35 +3375,65 @@ class _ConfigurePageState extends State<ConfigurePage> {
     }
   }
 
-  Widget buildWiFiResults() {
-    if (wifiResults.isEmpty) {
-      return const Center(
+  Widget buildWiFiResults(bool isDark) {
+    final availableWiFi = wifiResults
+        .where((d) => !_isDeviceAlreadyAdded(d['ip']?.toString()))
+        .toList();
+    if (availableWiFi.isEmpty) {
+      final hasFiltered = wifiResults.isNotEmpty;
+      return Center(
         child: Text(
-          'Scan karne ke baad same Wi-Fi network par milne wale devices yahan dikhenge.',
+          hasFiltered
+              ? 'All discovered Wi-Fi devices are already added to your rooms.'
+              : 'Scan karne ke baad same Wi-Fi network par milne wale devices yahan dikhenge.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Color(0xFFC7C9E8)),
+          style: TextStyle(
+            color: isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B),
+          ),
         ),
       );
     }
     return ListView.builder(
-      itemCount: wifiResults.length,
+      itemCount: availableWiFi.length,
       itemBuilder: (context, index) {
-        final device = wifiResults[index];
+        final device = availableWiFi[index];
         final ip = device['ip'] as String;
         final port = device['port'] as int;
         final selected = selectedWiFiAddress == ip && selectedWiFiPort == port;
         return Card(
-          color: const Color(0xFF17143D),
+          color: isDark ? const Color(0xFF17143D) : Colors.white,
+          elevation: isDark ? 0 : 2,
           child: ListTile(
-            leading: const Icon(Icons.wifi, color: Color(0xFFC4B5FD)),
-            title: const Text('Wi-Fi Device'),
-            subtitle: Text('$ip • Port $port'),
+            leading: Icon(
+              Icons.wifi,
+              color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D4AFF),
+            ),
+            title: Text(
+              'Wi-Fi Device',
+              style: TextStyle(
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+              ),
+            ),
+            subtitle: Text(
+              '$ip • Port $port',
+              style: TextStyle(
+                color: isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B),
+              ),
+            ),
             trailing: selected
                 ? const Icon(Icons.check_circle, color: Colors.greenAccent)
                 : isConnectingWiFi
-                    ? const SizedBox(width: 20, height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.link, color: Color(0xFFC4B5FD)),
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        Icons.link,
+                        color: isDark
+                            ? const Color(0xFFC4B5FD)
+                            : const Color(0xFF6D4AFF),
+                      ),
             onTap: isConnectingWiFi ? null : () => connectWiFiDevice(device),
           ),
         );
@@ -3184,9 +3456,50 @@ class _ConfigurePageState extends State<ConfigurePage> {
     return;
   }
 
+  final existing = _getExistingDevice(address);
+  if (existing != null) {
+    final room = existing['roomName'] ?? existing['room'] ?? 'another room';
+    showMessage('This device is already added in "$room".');
+    return;
+  }
+
   if (connectedClassicAddress == address && classicConnection != null) {
     showMessage('Already connected to $name.');
     return;
+  }
+
+  // Verify if MAC is already registered
+  if (widget.token != null && widget.baseUrl != null) {
+    try {
+      final checkUri = Uri.parse(
+        '${widget.baseUrl}/devices/check-mac?mac=${Uri.encodeComponent(address)}',
+      );
+      final checkRes = await http.get(
+        checkUri,
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 5));
+
+      if (checkRes.statusCode == 200) {
+        final data = jsonDecode(checkRes.body);
+        if (data is Map) {
+          if (data['isOwnedByYou'] == true) {
+            showMessage('This device is already registered in your home.');
+            return;
+          }
+          if (data['isTakenByOther'] == true) {
+            showMessage(
+              'This device is already registered by another phone number. You cannot connect or add it.',
+            );
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Classic MAC check error: $e');
+    }
   }
 
   setState(() {
@@ -3237,6 +3550,9 @@ class _ConfigurePageState extends State<ConfigurePage> {
       classicConnection = connection;
       connectedClassicAddress = address;
       nameController.text = name;
+      if (roomController.text.trim().isEmpty) {
+        roomController.text = _getNextRoomName();
+      }
     });
 
     showMessage('Connected to $name successfully! Tap Save Device.');
@@ -3257,6 +3573,13 @@ class _ConfigurePageState extends State<ConfigurePage> {
     if (isConnectingBle) return;
 
     final address = device.remoteId.str;
+    final existing = _getExistingDevice(address);
+    if (existing != null) {
+      final room = existing['roomName'] ?? existing['room'] ?? 'another room';
+      showMessage('This device is already added in "$room".');
+      return;
+    }
+
     if (connectedBleDevice?.remoteId.str == address) {
       showMessage('Already connected to $name.');
       return;
@@ -3278,11 +3601,17 @@ class _ConfigurePageState extends State<ConfigurePage> {
 
         if (checkRes.statusCode == 200) {
           final data = jsonDecode(checkRes.body);
-          if (data is Map && data['isTakenByOther'] == true) {
-            showMessage(
-              'This device is already registered by another phone number. You cannot connect or add it.',
-            );
-            return;
+          if (data is Map) {
+            if (data['isOwnedByYou'] == true) {
+              showMessage('This device is already registered in your home.');
+              return;
+            }
+            if (data['isTakenByOther'] == true) {
+              showMessage(
+                'This device is already registered by another phone number. You cannot connect or add it.',
+              );
+              return;
+            }
           }
         }
       } catch (e) {
@@ -3342,6 +3671,9 @@ class _ConfigurePageState extends State<ConfigurePage> {
         connectedBleDevice = device;
         selectedBleAddress = address;
         nameController.text = name;
+        if (roomController.text.trim().isEmpty) {
+          roomController.text = _getNextRoomName();
+        }
       });
 
       showMessage(
@@ -3396,7 +3728,14 @@ class _ConfigurePageState extends State<ConfigurePage> {
         ? (connectedClassicAddress ?? '')
         : selectedType == 'Bluetooth BLE'
             ? (selectedBleAddress ?? '')
-            : '';
+            : (selectedWiFiAddress ?? '');
+
+    final existing = _getExistingDevice(macAddress);
+    if (existing != null) {
+      final room = existing['roomName'] ?? existing['room'] ?? 'another room';
+      showMessage('This device is already saved in "$room".');
+      return;
+    }
 
     // Disconnect BLE so DeviceDetailsPage or other phones can cleanly establish connection
     if (connectedBleDevice != null) {
@@ -3428,18 +3767,28 @@ class _ConfigurePageState extends State<ConfigurePage> {
     });
   }
 
-  Widget buildBleResults() {
+  Widget buildBleResults(bool isDark) {
     return StreamBuilder<List<ScanResult>>(
       stream: FlutterBluePlus.scanResults,
       builder: (context, snapshot) {
-        final results = snapshot.data ?? <ScanResult>[];
+        final allResults = snapshot.data ?? <ScanResult>[];
+        final results = allResults
+            .where((r) => !_isDeviceAlreadyAdded(r.device.remoteId.str))
+            .toList();
         if (results.isEmpty) {
-          return const Center(
+          final hasFiltered = allResults.isNotEmpty;
+          return Center(
             child: Text(
-              'Nearby BLE devices will appear here.\n'
-              'Make sure the device is powered on and advertising.',
+              hasFiltered
+                  ? 'All discovered BLE devices are already added to your rooms.'
+                  : 'Nearby BLE devices will appear here.\n'
+                    'Make sure the device is powered on and advertising.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Color(0xFFC7C9E8)),
+              style: TextStyle(
+                color: isDark
+                    ? const Color(0xFFC7C9E8)
+                    : const Color(0xFF64748B),
+              ),
             ),
           );
         }
@@ -3451,12 +3800,28 @@ class _ConfigurePageState extends State<ConfigurePage> {
             final rawName = result.device.platformName.trim();
             final displayName = rawName.isEmpty ? 'Unknown BLE device' : rawName;
             return Card(
-              color: const Color(0xFF17143D),
+              color: isDark ? const Color(0xFF17143D) : Colors.white,
+              elevation: isDark ? 0 : 2,
               child: ListTile(
-                leading: const Icon(Icons.bluetooth, color: Color(0xFFC4B5FD)),
-                title: Text(displayName),
+                leading: Icon(
+                  Icons.bluetooth,
+                  color: isDark
+                      ? const Color(0xFFC4B5FD)
+                      : const Color(0xFF6D4AFF),
+                ),
+                title: Text(
+                  displayName,
+                  style: TextStyle(
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  ),
+                ),
                 subtitle: Text(
                   '${result.device.remoteId.str} • Signal ${result.rssi} dBm',
+                  style: TextStyle(
+                    color: isDark
+                        ? const Color(0xFFC7C9E8)
+                        : const Color(0xFF64748B),
+                  ),
                 ),
                 onTap: isConnectingBle
                     ? null
@@ -3470,7 +3835,12 @@ class _ConfigurePageState extends State<ConfigurePage> {
                             height: 20,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.link, color: Color(0xFFC4B5FD)),
+                        : Icon(
+                            Icons.link,
+                            color: isDark
+                                ? const Color(0xFFC4B5FD)
+                                : const Color(0xFF6D4AFF),
+                          ),
               ),
             );
           },
@@ -3479,22 +3849,32 @@ class _ConfigurePageState extends State<ConfigurePage> {
     );
   }
 
-  Widget buildClassicResults() {
-    if (classicResults.isEmpty) {
-      return const Center(
+  Widget buildClassicResults(bool isDark) {
+    final availableClassic = classicResults
+        .where((d) => !_isDeviceAlreadyAdded(d.address))
+        .toList();
+    if (availableClassic.isEmpty) {
+      final hasFiltered = classicResults.isNotEmpty;
+      return Center(
         child: Text(
-          'Classic Bluetooth devices will appear here.\n'
-          'Tap a device to connect. If needed, pair it first in Android Bluetooth settings.',
+          hasFiltered
+              ? 'All discovered Bluetooth Classic devices are already added to your rooms.'
+              : 'Classic Bluetooth devices will appear here.\n'
+                'Tap a device to connect. If needed, pair it first in Android Bluetooth settings.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Color(0xFFC7C9E8)),
+          style: TextStyle(
+            color: isDark
+                ? const Color(0xFFC7C9E8)
+                : const Color(0xFF64748B),
+          ),
         ),
       );
     }
 
     return ListView.builder(
-      itemCount: classicResults.length,
+      itemCount: availableClassic.length,
       itemBuilder: (context, index) {
-        final device = classicResults[index];
+        final device = availableClassic[index];
         final displayName = device.displayName.trim();
         final fallbackName = (device.name ?? '').trim();
         final address = device.address.trim();
@@ -3507,15 +3887,28 @@ class _ConfigurePageState extends State<ConfigurePage> {
                     : 'Unknown Classic device';
 
         return Card(
-          color: const Color(0xFF17143D),
+          color: isDark ? const Color(0xFF17143D) : Colors.white,
+          elevation: isDark ? 0 : 2,
           child: ListTile(
-            leading: const Icon(
+            leading: Icon(
               Icons.bluetooth_connected,
-              color: Color(0xFFC4B5FD),
+              color: isDark
+                  ? const Color(0xFFC4B5FD)
+                  : const Color(0xFF6D4AFF),
             ),
-            title: Text(name),
+            title: Text(
+              name,
+              style: TextStyle(
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+              ),
+            ),
             subtitle: Text(
               '${device.address} • Signal ${device.rssi} dBm',
+              style: TextStyle(
+                color: isDark
+                    ? const Color(0xFFC7C9E8)
+                    : const Color(0xFF64748B),
+              ),
             ),
             onTap: isConnectingClassic
                 ? null
@@ -3528,7 +3921,12 @@ class _ConfigurePageState extends State<ConfigurePage> {
                         height: 20,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.link, color: Color(0xFFC4B5FD)),
+                    : Icon(
+                        Icons.link,
+                        color: isDark
+                            ? const Color(0xFFC4B5FD)
+                            : const Color(0xFF6D4AFF),
+                      ),
           ),
         );
       },
@@ -3537,97 +3935,119 @@ class _ConfigurePageState extends State<ConfigurePage> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Scaffold(
-      backgroundColor: const Color(0xFF080E28),
+      backgroundColor:
+          isDark ? const Color(0xFF080E28) : const Color(0xFFF4F5F9),
       appBar: AppBar(
         title: const Text('Configure Devices'),
-        backgroundColor: const Color(0xFF17143D),
-        foregroundColor: Colors.white,
+        backgroundColor: isDark ? const Color(0xFF17143D) : Colors.white,
+        foregroundColor: isDark ? Colors.white : const Color(0xFF0F172A),
         elevation: 0,
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Icon(
-                Icons.settings_input_component,
-                size: 72,
-                color: Color(0xFFC4B5FD),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'Add a Device',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Enter a name and choose how the device connects.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Color(0xFFC7C9E8)),
-              ),
-              const SizedBox(height: 28),
               TextField(
                 controller: nameController,
-                style: const TextStyle(color: Colors.white),
+                style: TextStyle(
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
                 textInputAction: TextInputAction.done,
                 decoration: InputDecoration(
                   labelText: 'Device Name',
                   hintText: 'e.g. Living Room Light',
-                  prefixIcon: const Icon(Icons.devices),
+                  prefixIcon: Icon(
+                    Icons.devices,
+                    color: isDark
+                        ? const Color(0xFFC4B5FD)
+                        : const Color(0xFF6D4AFF),
+                  ),
                   filled: true,
-                  fillColor: const Color(0x5919183C),
+                  fillColor: isDark
+                      ? const Color(0x5919183C)
+                      : Colors.white,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(18),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(18),
-                    borderSide: const BorderSide(color: Color(0xFF49477E)),
+                    borderSide: BorderSide(
+                      color: isDark
+                          ? const Color(0xFF49477E)
+                          : const Color(0xFFCBD5E1),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: roomController,
-                style: const TextStyle(color: Colors.white),
+                style: TextStyle(
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
                 textInputAction: TextInputAction.next,
                 decoration: InputDecoration(
                   labelText: 'Room Name',
                   hintText: 'e.g. Bedroom, Kitchen',
-                  prefixIcon: const Icon(Icons.meeting_room_outlined),
+                  prefixIcon: Icon(
+                    Icons.meeting_room_outlined,
+                    color: isDark
+                        ? const Color(0xFFC4B5FD)
+                        : const Color(0xFF6D4AFF),
+                  ),
                   filled: true,
-                  fillColor: const Color(0x5919183C),
+                  fillColor: isDark
+                      ? const Color(0x5919183C)
+                      : Colors.white,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(18),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(18),
-                    borderSide: const BorderSide(color: Color(0xFF49477E)),
+                    borderSide: BorderSide(
+                      color: isDark
+                          ? const Color(0xFF49477E)
+                          : const Color(0xFFCBD5E1),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 20),
               DropdownButtonFormField<String>(
                 initialValue: selectedType,
-                dropdownColor: const Color(0xFF17143D),
-                style: const TextStyle(color: Colors.white),
+                dropdownColor: isDark
+                    ? const Color(0xFF17143D)
+                    : Colors.white,
+                style: TextStyle(
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
                 decoration: InputDecoration(
                   labelText: 'Connection Type',
-                  prefixIcon: const Icon(Icons.cable),
+                  prefixIcon: Icon(
+                    Icons.cable,
+                    color: isDark
+                        ? const Color(0xFFC4B5FD)
+                        : const Color(0xFF6D4AFF),
+                  ),
                   filled: true,
-                  fillColor: const Color(0x5919183C),
+                  fillColor: isDark
+                      ? const Color(0x5919183C)
+                      : Colors.white,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(18),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(18),
-                    borderSide: const BorderSide(color: Color(0xFF49477E)),
+                    borderSide: BorderSide(
+                      color: isDark
+                          ? const Color(0xFF49477E)
+                          : const Color(0xFFCBD5E1),
+                    ),
                   ),
                 ),
                 items: [
@@ -3662,8 +4082,14 @@ class _ConfigurePageState extends State<ConfigurePage> {
                     : const Icon(Icons.radar),
                 label: Text(isScanning ? 'Scanning...' : 'Scan for Devices'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFC4B5FD),
-                  side: const BorderSide(color: Color(0xFF8067D8)),
+                  foregroundColor: isDark
+                      ? const Color(0xFFC4B5FD)
+                      : const Color(0xFF6D4AFF),
+                  side: BorderSide(
+                    color: isDark
+                        ? const Color(0xFF8067D8)
+                        : const Color(0xFF6D4AFF),
+                  ),
                   padding: const EdgeInsets.symmetric(vertical: 15),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(18),
@@ -3673,25 +4099,50 @@ class _ConfigurePageState extends State<ConfigurePage> {
               const SizedBox(height: 12),
               Expanded(
                 child: switch (selectedType) {
-                  'Bluetooth BLE' => buildBleResults(),
-                  'Bluetooth Classic' => buildClassicResults(),
-                  'Wi-Fi' => buildWiFiResults(),
+                  'Bluetooth BLE' => buildBleResults(isDark),
+                  'Bluetooth Classic' => buildClassicResults(isDark),
+                  'Wi-Fi' => buildWiFiResults(isDark),
                   _ => const SizedBox.shrink(),
                 },
               ),
-              ElevatedButton.icon(
-                onPressed: saveDevice,
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('Save Device'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF6D4AFF),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 17),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
+              const SizedBox(height: 14),
+              Center(
+                child: AnimatedPressable(
+                  onTap: saveDevice,
+                  child: Container(
+                    width: 220,
+                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF6D4AFF),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x336D4AFF),
+                          blurRadius: 10,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.save_outlined, color: Colors.white),
+                        SizedBox(width: 8),
+                        Text(
+                          'Save Device',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
+              const SizedBox(height: 10),
             ],
           ),
         ),

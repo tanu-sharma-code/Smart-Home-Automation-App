@@ -956,15 +956,22 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
-        // Check if MAC is already registered to a different home
+        // Check if MAC is already registered
         final cleanMac = (rawMac as String?)?.trim();
         if (cleanMac != null && cleanMac.isNotEmpty) {
           final registeredHomeId = database.getHomeIdByMac(cleanMac);
-          if (registeredHomeId != null && registeredHomeId != session.homeId) {
-            return jsonResponse(409, {
-              'success': false,
-              'message': 'This device is already registered by another user account.',
-            });
+          if (registeredHomeId != null) {
+            if (registeredHomeId == session.homeId) {
+              return jsonResponse(409, {
+                'success': false,
+                'message': 'This device has already been added to your home.',
+              });
+            } else {
+              return jsonResponse(409, {
+                'success': false,
+                'message': 'This device is already registered by another phone number / account.',
+              });
+            }
           }
         }
 
