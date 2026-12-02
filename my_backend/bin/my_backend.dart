@@ -981,50 +981,38 @@ bool canManageDevices(LoginSession session) {
 
         // Home ID always comes from login session.
         database.addDevice(
-  deviceId: deviceId,
-  homeId: session.homeId,
-  name: name,
-  type: type,
-  mac: (rawMac as String?)?.trim(),
-  address: (rawAddress as String?)?.trim(),
-  relay: relay,
-  connected: connected,
-  roomName: data['roomName'] is String
-      ? data['roomName']
-      : '',
-  relay1Name: data['relay1Name'] is String
-      ? data['relay1Name']
-      : 'Relay 1',
-  relay2Name: data['relay2Name'] is String
-      ? data['relay2Name']
-      : 'Relay 2',
-  relay1State: data['relay1State'] == true,
-  relay2State: data['relay2State'] == true,
-);
+          deviceId: deviceId,
+          homeId: session.homeId,
+          name: name,
+          type: type,
+          mac: (rawMac as String?)?.trim(),
+          address: (rawAddress as String?)?.trim(),
+          relay: relay,
+          connected: connected,
+          roomName: data['roomName'] is String ? data['roomName'] : '',
+          extraData: data,
+        );
+
+        final deviceResponse = <String, dynamic>{
+          'deviceId': deviceId,
+          'name': name,
+          'type': type,
+          'mac': (rawMac as String?)?.trim(),
+          'address': (rawAddress as String?)?.trim(),
+          'relay': relay,
+          'connected': connected,
+          'roomName': data['roomName'] is String ? data['roomName'] : '',
+        };
+        for (var r = 1; r <= relay; r++) {
+          final rName = data['relay${r}Name']?.toString();
+          deviceResponse['relay${r}Name'] = (rName == null || rName.isEmpty || rName == 'Relay $r') ? 'Device $r' : rName;
+          deviceResponse['relay${r}State'] = data['relay${r}State'] == true;
+        }
 
         return jsonResponse(201, {
           'success': true,
           'message': 'Device added successfully',
-          'device': {
-            'deviceId': deviceId,
-            'name': name,
-            'type': type,
-            'mac': (rawMac as String?)?.trim(),
-            'address': (rawAddress as String?)?.trim(),
-            'relay': relay,
-            'connected': connected,
-            'roomName': data['roomName'] is String
-                ? data['roomName']
-                : '',
-            'relay1Name': data['relay1Name'] is String
-                ? data['relay1Name']
-                : 'Relay 1',
-            'relay2Name': data['relay2Name'] is String
-                ? data['relay2Name']
-                : 'Relay 2',
-            'relay1State': data['relay1State'] == true,
-            'relay2State': data['relay2State'] == true,
-          },
+          'device': deviceResponse,
         });
       }
 
@@ -1096,25 +1084,28 @@ bool canManageDevices(LoginSession session) {
 
         final devices = databaseDevices.map(
           (device) {
-            return {
+            final relayCount = int.tryParse((device['relay'] ?? '2').toString()) ?? 2;
+            final map = <String, dynamic>{
               'deviceId': device['device_id'],
               'name': device['name'],
               'type': device['type'],
               'mac': device['mac'],
               'address': device['address'],
-              'relay': device['relay'],
+              'relay': relayCount,
               'connected': device['connected'] == 1,
-              'roomName': device['room_name'],
-              'relay1Name': device['relay1_name'],
-              'relay2Name': device['relay2_name'],
-              'relay3Name': device['relay3_name'] ?? 'Relay 3',
-              'relay4Name': device['relay4_name'] ?? 'Relay 4',
-              'relay1State': device['relay1_state'] == 1,
-              'relay2State': device['relay2_state'] == 1,
-              'relay3State': (device['relay3_state'] ?? 0) == 1,
-              'relay4State': (device['relay4_state'] ?? 0) == 1,
+              'roomName': device['room_name'] ?? '',
               'createdAt': device['created_at'],
             };
+
+            for (var r = 1; r <= relayCount; r++) {
+              final rawName = device['relay${r}_name'];
+              map['relay${r}Name'] = (rawName == null || rawName.toString().isEmpty || rawName == 'Relay $r')
+                  ? 'Device $r'
+                  : rawName.toString();
+              map['relay${r}State'] = (device['relay${r}_state'] ?? 0) == 1;
+            }
+
+            return map;
           },
         ).toList();
 
@@ -1164,11 +1155,7 @@ bool canManageDevices(LoginSession session) {
 
         if (data is! Map<String, dynamic> ||
             data['name'] is! String ||
-            data['roomName'] is! String ||
-            data['relay1Name'] is! String ||
-            data['relay2Name'] is! String ||
-            data['relay1State'] is! bool ||
-            data['relay2State'] is! bool) {
+            data['roomName'] is! String) {
           return jsonResponse(400, {
             'success': false,
             'message': 'Invalid device update data',
@@ -1179,20 +1166,15 @@ bool canManageDevices(LoginSession session) {
             ? (data['relay'] as int)
             : (int.tryParse(data['relay']?.toString() ?? '2') ?? 2);
 
+        print('[API] PUT /devices/$deviceId received: $data (relayCount=$relayCount)');
+
         final updated = database.updateDevice(
           deviceId: deviceId,
           homeId: session.homeId,
           name: data['name'],
           roomName: data['roomName'],
           relay: relayCount,
-          relay1Name: data['relay1Name'],
-          relay2Name: data['relay2Name'],
-          relay3Name: data['relay3Name']?.toString() ?? 'Relay 3',
-          relay4Name: data['relay4Name']?.toString() ?? 'Relay 4',
-          relay1State: data['relay1State'] == true,
-          relay2State: data['relay2State'] == true,
-          relay3State: data['relay3State'] == true,
-          relay4State: data['relay4State'] == true,
+          data: data,
         );
 
         if (!updated) {

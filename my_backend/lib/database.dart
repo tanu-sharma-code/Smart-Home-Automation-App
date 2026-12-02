@@ -77,7 +77,7 @@ class AppDatabase {
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )
 ''');
-  _addMissingDeviceColumns();
+  ensureRelayColumns(4);
 
 
 
@@ -328,41 +328,32 @@ class AppDatabase {
 
   // 1. ADD DEVICE
 
- void addDevice({
-  required String deviceId,
-  required String homeId,
-  required String name,
-  required String type,
-  String? mac,
-  String? address,
-  int relay = 2,
-  bool connected = false,
-  String roomName = '',
-  String relay1Name = 'Relay 1',
-  String relay2Name = 'Relay 2',
-  bool relay1State = false,
-  bool relay2State = false,
-}) {
-  db.execute(
-    '''
-    INSERT INTO devices (
-      device_id,
-      home_id,
-      name,
-      type,
-      mac,
-      address,
-      relay,
-      connected,
-      room_name,
-      relay1_name,
-      relay2_name,
-      relay1_state,
-      relay2_state
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''',
-    [
+  void addDevice({
+    required String deviceId,
+    required String homeId,
+    required String name,
+    required String type,
+    String? mac,
+    String? address,
+    int relay = 2,
+    bool connected = false,
+    String roomName = '',
+    Map<String, dynamic>? extraData,
+  }) {
+    ensureRelayColumns(relay);
+
+    final columns = <String>[
+      'device_id',
+      'home_id',
+      'name',
+      'type',
+      'mac',
+      'address',
+      'relay',
+      'connected',
+      'room_name',
+    ];
+    final values = <dynamic>[
       deviceId,
       homeId,
       name,
@@ -372,13 +363,22 @@ class AppDatabase {
       relay,
       connected ? 1 : 0,
       roomName,
-      relay1Name,
-      relay2Name,
-      relay1State ? 1 : 0,
-      relay2State ? 1 : 0,
-    ],
-  );
-}
+    ];
+
+    for (var r = 1; r <= relay; r++) {
+      columns.add('relay${r}_name');
+      final rawName = extraData?['relay${r}Name']?.toString();
+      values.add((rawName == null || rawName.isEmpty || rawName == 'Relay $r') ? 'Device $r' : rawName);
+
+      columns.add('relay${r}_state');
+      final rawState = extraData?['relay${r}State'] == true;
+      values.add(rawState ? 1 : 0);
+    }
+
+    final placeholders = List.filled(columns.length, '?').join(', ');
+    final sql = 'INSERT INTO devices (${columns.join(', ')}) VALUES ($placeholders)';
+    db.execute(sql, values);
+  }
 
   // 2. GET ALL DEVICES OF A HOME
 
@@ -396,34 +396,15 @@ class AppDatabase {
   }
 
   List<Map<String, Object?>> getDevicesByHome(String homeId) {
-  final result = db.select(
-    '''
-    SELECT
-      device_id,
-      home_id,
-      name,
-      type,
-      mac,
-      address,
-      relay,
-      connected,
-      room_name,
-      relay1_name,
-      relay2_name,
-      relay1_state,
-      relay2_state,
-      created_at
-    FROM devices
-    WHERE home_id = ?
-    ORDER BY created_at DESC
-    ''',
-    [homeId],
-  );
+    final result = db.select(
+      'SELECT * FROM devices WHERE home_id = ? ORDER BY created_at DESC',
+      [homeId],
+    );
 
-  return result
-      .map((row) => Map<String, Object?>.from(row))
-      .toList();
-}
+    return result
+        .map((row) => Map<String, Object?>.from(row))
+        .toList();
+  }
 
   // 3. DELETE DEVICE
 
@@ -451,82 +432,78 @@ class AppDatabase {
     required String name,
     required String roomName,
     int relay = 2,
-    required String relay1Name,
-    required String relay2Name,
-    String relay3Name = 'Relay 3',
-    String relay4Name = 'Relay 4',
-    required bool relay1State,
-    required bool relay2State,
-    bool relay3State = false,
-    bool relay4State = false,
+    Map<String, dynamic>? data,
   }) {
-    final statement = db.prepare('''
-      UPDATE devices
-      SET
-        name = ?,
-        room_name = ?,
-        relay = ?,
-        relay1_name = ?,
-        relay2_name = ?,
-        relay3_name = ?,
-        relay4_name = ?,
-        relay1_state = ?,
-        relay2_state = ?,
-        relay3_state = ?,
-        relay4_state = ?
-      WHERE device_id = ? AND home_id = ?
-    ''');
+    ensureRelayColumns(relay);
+
+    final setClauses = <String>[
+      'name = ?',
+      'room_name = ?',
+      'relay = ?',
+    ];
+    final values = <dynamic>[
+      name,
+      roomName,
+      relay,
+    ];
+
+    for (var r = 1; r <= relay; r++) {
+      if (data != null && data.containsKey('relay${r}Name')) {
+        setClauses.add('relay${r}_name = ?');
+        final rawName = data['relay${r}Name']?.toString();
+        values.add((rawName == null || rawName.isEmpty || rawName == 'Relay $r') ? 'Device $r' : rawName);
+      }
+      if (data != null && data.containsKey('relay${r}State')) {
+        setClauses.add('relay${r}_state = ?');
+        values.add(data['relay${r}State'] == true ? 1 : 0);
+      }
+    }
+
+    values.add(deviceId);
+    values.add(homeId);
+
+    final sql = 'UPDATE devices SET ${setClauses.join(', ')} WHERE device_id = ? AND home_id = ?';
+    print('[DB] updateDevice SQL: $sql with values: $values');
+    final statement = db.prepare(sql);
 
     try {
-      statement.execute([
-        name,
-        roomName,
-        relay,
-        relay1Name,
-        relay2Name,
-        relay3Name,
-        relay4Name,
-        relay1State ? 1 : 0,
-        relay2State ? 1 : 0,
-        relay3State ? 1 : 0,
-        relay4State ? 1 : 0,
-        deviceId,
-        homeId,
-      ]);
+      statement.execute(values);
 
-      return db.select(
-        'SELECT changes() AS count',
-      ).first['count'] == 1;
+      final changes = (db.select('SELECT changes() AS count').first['count'] as int?) ?? 0;
+      print('[DB] updateDevice rows changed: $changes');
+      return changes >= 1;
+    } catch (e) {
+      print('[DB] updateDevice error: $e');
+      return false;
     } finally {
       statement.close();
     }
   }
 
-  void _addMissingDeviceColumns() {
+  void ensureRelayColumns(int targetCount) {
+    if (targetCount < 1) return;
     final columns = db.select('PRAGMA table_info(devices)');
 
     final existingColumns = columns
         .map((column) => column['name'] as String)
         .toSet();
 
-    final newColumns = {
-      'room_name': "TEXT NOT NULL DEFAULT ''",
-      'relay': 'INTEGER NOT NULL DEFAULT 2',
-      'relay1_name': "TEXT NOT NULL DEFAULT 'Relay 1'",
-      'relay2_name': "TEXT NOT NULL DEFAULT 'Relay 2'",
-      'relay1_state': 'INTEGER NOT NULL DEFAULT 0',
-      'relay2_state': 'INTEGER NOT NULL DEFAULT 0',
-      'relay3_name': "TEXT NOT NULL DEFAULT 'Relay 3'",
-      'relay4_name': "TEXT NOT NULL DEFAULT 'Relay 4'",
-      'relay3_state': 'INTEGER NOT NULL DEFAULT 0',
-      'relay4_state': 'INTEGER NOT NULL DEFAULT 0',
-    };
+    if (!existingColumns.contains('room_name')) {
+      db.execute("ALTER TABLE devices ADD COLUMN room_name TEXT NOT NULL DEFAULT ''");
+    }
+    if (!existingColumns.contains('relay')) {
+      db.execute('ALTER TABLE devices ADD COLUMN relay INTEGER NOT NULL DEFAULT 2');
+    }
 
-    for (final entry in newColumns.entries) {
-      if (!existingColumns.contains(entry.key)) {
-        db.execute(
-          'ALTER TABLE devices ADD COLUMN ${entry.key} ${entry.value}',
-        );
+    final maxCount = targetCount > 4 ? targetCount : 4;
+    for (var r = 1; r <= maxCount; r++) {
+      final nameCol = 'relay${r}_name';
+      final stateCol = 'relay${r}_state';
+      if (!existingColumns.contains(nameCol)) {
+        db.execute("ALTER TABLE devices ADD COLUMN $nameCol TEXT NOT NULL DEFAULT 'Device $r'");
+      }
+      if (!existingColumns.contains(stateCol)) {
+        db.execute('ALTER TABLE devices ADD COLUMN $stateCol INTEGER NOT NULL DEFAULT 0');
       }
     }
   }
