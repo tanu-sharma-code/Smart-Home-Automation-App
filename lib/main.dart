@@ -16,10 +16,15 @@ import 'package:uuid/uuid.dart';
 const Uuid uuid = Uuid();
 
 // Backend URL
-// Android phone connected by USB: run `adb reverse tcp:8081 tcp:8081`.
-// Over Wi-Fi: use your laptop's LAN IP address.
+// Override at build/run time with `--dart-define=API_BASE_URL=https://your-domain.com`.
+// Local FastAPI dev server (`hcm_ble_server`): port 8010 (or `adb reverse tcp:8010 tcp:8010`).
+const String _envBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'http://192.168.1.25:8010',
+);
+
 String get baseUrl {
-  return 'http://192.168.1.25:8081';
+  return _envBaseUrl;
 }
 
 // Stores phone-user details and their devices in the app's private folder.
@@ -190,11 +195,12 @@ class _LoginScreenState extends State<LoginScreen> {
   final phoneController = TextEditingController();
   final otpController = TextEditingController();
 
-  OtpMethod selectedMethod = OtpMethod.email;
+  OtpMethod selectedMethod = OtpMethod.phone;
 
   bool isRegistering = false;
   bool otpRequested = false;
   bool isLoading = false;
+  String? pendingTransactionId;
 
   bool get isEmail => selectedMethod == OtpMethod.email;
 
@@ -230,6 +236,28 @@ class _LoginScreenState extends State<LoginScreen> {
     return isRegistering ? 'verify-owner' : 'verify-login';
   }
 
+  String _extractApiError(http.Response response, String fallback) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final msg = decoded['message'] ?? decoded['detail'];
+        if (msg is String && msg.trim().isNotEmpty) {
+          return msg.trim();
+        }
+        if (msg is List && msg.isNotEmpty) {
+          final first = msg.first;
+          if (first is Map && first['msg'] != null) {
+            return first['msg'].toString();
+          }
+          return first.toString();
+        }
+      }
+    } catch (_) {
+      // Non-JSON error body; fall through to fallback.
+    }
+    return fallback;
+  }
+
   Future<void> sendOtp() async {
     if (isLoading) return;
 
@@ -255,37 +283,62 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => isLoading = true);
 
     try {
-      final response = await http.post(
-        Uri.parse('$baseUrl/$endpointForSend'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(
-          isEmail ? {'email': email} : {'phone': phone},
-        ),
-      ).timeout(const Duration(seconds: 30));
+      final e164Phone = '+91$phone';
+      final Uri uri = isEmail
+          ? Uri.parse('$baseUrl/$endpointForSend')
+          : Uri.parse('$baseUrl/api/v1/otp/send');
+      final Map<String, dynamic> body = isEmail
+          ? {'email': email}
+          : {
+              'phoneNumber': e164Phone,
+              'action': isRegistering ? 'register' : 'login',
+            };
 
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final response = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 30));
 
       if (!mounted) return;
 
-      if (response.statusCode == 200 && data['success'] == true) {
-        setState(() {
-          otpRequested = true;
-          otpController.clear();
-        });
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (data['success'] == true) {
+          final txId = data['transactionId']?.toString();
+          if (!isEmail && (txId == null || txId.isEmpty)) {
+            showMessage('Server did not return an OTP transaction ID.');
+            return;
+          }
 
-        showMessage(
-          isEmail
-              ? 'OTP sent to your email. Check Inbox or Spam.'
-              : 'Demo OTP generated. Check laptop backend terminal.',
-        );
-      } else {
-        showMessage(
-          data['message']?.toString() ?? 'Failed to request OTP.',
-        );
+          setState(() {
+            pendingTransactionId = isEmail ? null : txId;
+            otpRequested = true;
+            otpController.clear();
+          });
+
+          showMessage(
+            isEmail
+                ? 'OTP sent to your email. Check Inbox or Spam.'
+                : 'OTP sent via SMS to $e164Phone.',
+          );
+          return;
+        }
       }
+
+      if (isEmail && response.statusCode == 404) {
+        showMessage(
+          'Email OTP is not enabled on this server. Please use Phone OTP.',
+        );
+        return;
+      }
+
+      showMessage(_extractApiError(response, 'Failed to request OTP.'));
     } catch (error) {
       showMessage(
-        'Cannot connect to backend. Check server and Wi-Fi connection.',
+        'Cannot connect to backend. Check server and internet connection.',
       );
       debugPrint('Send OTP error: $error');
     } finally {
@@ -308,82 +361,101 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
+    if (!isEmail &&
+        (pendingTransactionId == null || pendingTransactionId!.isEmpty)) {
+      showMessage('Please request a new OTP.');
+      return;
+    }
+
     setState(() => isLoading = true);
 
     try {
       final email = emailController.text.trim().toLowerCase();
       final phone = phoneController.text.trim();
+      final e164Phone = '+91$phone';
 
-      final requestBody = isEmail
+      final Uri uri = isEmail
+          ? Uri.parse('$baseUrl/$endpointForVerify')
+          : Uri.parse('$baseUrl/api/v1/otp/verify');
+
+      final Map<String, dynamic> requestBody = isEmail
           ? {'email': email, 'otp': otp}
-          : {'phone': phone, 'otp': otp};
+          : {
+              'phoneNumber': e164Phone,
+              'otpCode': otp,
+              'transactionId': pendingTransactionId,
+              'action': isRegistering ? 'register' : 'login',
+            };
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/$endpointForVerify'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(requestBody),
-      ).timeout(const Duration(seconds: 15));
-
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final response = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(requestBody),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
 
-      if (response.statusCode == 200 && data['success'] == true) {
-        final homeId = data['homeId']?.toString();
-        final token = data['token']?.toString();
-        final role = data['role']?.toString();
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (data['success'] == true) {
+          final homeId = data['homeId']?.toString();
+          final token = (data['access_token'] ?? data['token'])?.toString();
+          final role = data['role']?.toString() ??
+              (isEmail ? 'MASTER' : 'PHONE_OWNER');
 
-        if (homeId == null || homeId.isEmpty) {
-          showMessage('Home ID missing from server response.');
-          return;
-        }
+          if (homeId == null || homeId.isEmpty) {
+            showMessage('Home ID missing from server response.');
+            return;
+          }
 
-        if (token == null ||
-            token.isEmpty ||
-            role == null ||
-            role.isEmpty) {
-          showMessage('Login token or role missing from server response.');
-          return;
-        }
+          if (token == null || token.isEmpty || role.isEmpty) {
+            showMessage('Login token or role missing from server response.');
+            return;
+          }
 
-        final registered = isRegistering;
-        final identity = isEmail
-            ? (data['email']?.toString() ?? email)
-            : (data['phone']?.toString() ?? phone);
+          final registered = isRegistering;
+          final identity = isEmail
+              ? (data['email']?.toString() ?? email)
+              : (data['phoneNumber']?.toString() ??
+                  data['phone']?.toString() ??
+                  e164Phone);
 
-        final method = selectedMethod;
+          final method = selectedMethod;
 
-        // Persist session so user stays logged in
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('auth_token', token);
-        await prefs.setString('auth_home_id', homeId);
-        await prefs.setString('auth_identity', identity);
-        await prefs.setString('auth_method', method.name);
-        await prefs.setString('auth_role', role);
-        await prefs.setBool('auth_registered', registered);
+          // Persist session so user stays logged in
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('auth_token', token);
+          await prefs.setString('auth_home_id', homeId);
+          await prefs.setString('auth_identity', identity);
+          await prefs.setString('auth_method', method.name);
+          await prefs.setString('auth_role', role);
+          await prefs.setBool('auth_registered', registered);
 
-        setState(() {
-          otpRequested = false;
-          otpController.clear();
-        });
+          setState(() {
+            otpRequested = false;
+            pendingTransactionId = null;
+            otpController.clear();
+          });
 
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) => HomeScreen(
-              homeId: homeId,
-              identity: identity,
-              method: method,
-              registered: registered,
-              token: token,
-              role: role,
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(
+              builder: (_) => HomeScreen(
+                homeId: homeId,
+                identity: identity,
+                method: method,
+                registered: registered,
+                token: token,
+                role: role,
+              ),
             ),
-          ),
-        );
-      } else {
-        showMessage(
-          data['message']?.toString() ?? 'OTP verification failed.',
-        );
+          );
+          return;
+        }
       }
+
+      showMessage(_extractApiError(response, 'OTP verification failed.'));
     } catch (error) {
       showMessage('Cannot connect to backend.');
       debugPrint('Verify OTP error: $error');
@@ -398,6 +470,7 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       isRegistering = register;
       otpRequested = false;
+      pendingTransactionId = null;
       emailController.clear();
       phoneController.clear();
       otpController.clear();
@@ -410,6 +483,7 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       selectedMethod = method;
       otpRequested = false;
+      pendingTransactionId = null;
       otpController.clear();
     });
   }
@@ -623,7 +697,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       Text(
                         isEmail
                             ? 'Check your email Inbox or Spam for the OTP.'
-                            : 'Demo OTP appears in your laptop backend terminal.',
+                            : 'Enter the 6-digit OTP sent to your phone via SMS.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           fontSize: 12,
@@ -637,6 +711,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             : () {
                                 setState(() {
                                   otpRequested = false;
+                                  pendingTransactionId = null;
                                   otpController.clear();
                                 });
                               },
@@ -1119,7 +1194,8 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
         }
       } else {
         final message = decoded is Map
-            ? (decoded['message']?.toString() ?? 'Could not load devices.')
+            ? ((decoded['message'] ?? decoded['detail'])?.toString() ??
+                'Could not load devices.')
             : 'Could not load devices.';
         if (showErrors) _showMessage(message);
         debugPrint('Load devices failed: ${response.statusCode} ${response.body}');
@@ -1199,11 +1275,15 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
     if (canUseDeviceBackend) {
       try {
         final rCount = int.tryParse(device['relay'] ?? '2') ?? 2;
+        final rawMac = (device['MAC'] ?? device['address'] ?? '').trim();
+        final safeMac = rawMac.length >= 6
+            ? rawMac
+            : 'DEV-${(device['id'] ?? uuid.v4()).replaceAll(RegExp(r'[^A-Za-z0-9]'), '').padRight(6, '0')}';
         final postBody = <String, dynamic>{
           'name': device['name'] ?? device['device_name'] ?? '',
           'type': device['type'] ?? 'Device',
-          'mac': device['MAC'] ?? device['address'] ?? '',
-          'address': device['address'] ?? device['MAC'] ?? '',
+          'mac': safeMac,
+          'address': (device['address'] ?? safeMac).trim(),
           'relay': rCount,
           'connected': device['connected'] == 'true',
           'roomName': device['roomName'] ?? '',
@@ -1236,7 +1316,8 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
           _showMessage('${device['name']} added successfully.');
         } else {
           final message = data is Map
-              ? (data['message']?.toString() ?? 'Device save nahi hua.')
+              ? ((data['message'] ?? data['detail'])?.toString() ??
+                  'Device save nahi hua.')
               : 'Device save nahi hua.';
           _showMessage(message);
           debugPrint('Save device failed: ${response.statusCode} ${response.body}');
@@ -1332,7 +1413,8 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
             data = null;
           }
           final message = data is Map
-              ? (data['message']?.toString() ?? 'Device delete nahi hua.')
+              ? ((data['message'] ?? data['detail'])?.toString() ??
+                  'Device delete nahi hua.')
               : 'Device delete nahi hua.';
           _showMessage(message);
           debugPrint('Delete device failed: ${response.statusCode} ${response.body}');
@@ -1397,6 +1479,19 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
     if (confirmed != true || !mounted) return;
 
     deviceSyncTimer?.cancel();
+
+    try {
+      await http.post(
+        Uri.parse('$baseUrl/api/v1/auth/logout'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 5));
+    } catch (error) {
+      debugPrint('Logout API error (continuing local sign-out): $error');
+    }
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
     await prefs.remove('auth_home_id');
@@ -1783,9 +1878,9 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                                                       '4') ??
                                               4;
                                           for (var r = 1; r <= 32; r++) {
-                                            if (updatedDevice.containsKey('relayName') ||
-                                                updatedDevice.containsKey('relayState') ||
-                                                updatedDevice.containsKey('relayOn')) {
+                                            if (updatedDevice.containsKey('relay${r}Name') ||
+                                                updatedDevice.containsKey('relay${r}State') ||
+                                                updatedDevice.containsKey('relay${r}On')) {
                                               if (r > relayCount) relayCount = r;
                                             }
                                           }
@@ -1797,24 +1892,24 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                                           };
 
                                           for (var r = 1; r <= relayCount; r++) {
-                                            final rName = updatedDevice['relayName'];
-                                            payload['relayName'] = (rName == null || rName.isEmpty || rName == 'Relay ')
-                                                ? 'Device '
+                                            final rName = updatedDevice['relay${r}Name'];
+                                            payload['relay${r}Name'] = (rName == null || rName.isEmpty || rName == 'Relay $r')
+                                                ? 'Device $r'
                                                 : rName;
-                                            payload['relayState'] =
-                                                updatedDevice['relayState'] == 'true' ||
-                                                updatedDevice['relayOn'] == 'true';
+                                            payload['relay${r}State'] =
+                                                updatedDevice['relay${r}State'] == 'true' ||
+                                                updatedDevice['relay${r}On'] == 'true';
                                           }
 
-                                          debugPrint('[HomeScreen] onDeviceUpdated PUT to /devices/ with payload: ');
+                                          debugPrint('[HomeScreen] onDeviceUpdated PUT to /devices/$deviceId with payload: $payload');
 
                                           final response = await http
                                               .put(
                                                 Uri.parse(
-                                                    '/devices/'),
+                                                    '$baseUrl/devices/${Uri.encodeComponent(deviceId)}'),
                                                 headers: {
                                                   'Authorization':
-                                                      'Bearer ',
+                                                      'Bearer ${widget.token}',
                                                   'Content-Type':
                                                       'application/json',
                                                 },
@@ -1823,16 +1918,16 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                                               .timeout(
                                                   const Duration(seconds: 20));
 
-                                          debugPrint('[HomeScreen] onDeviceUpdated response:  ');
+                                          debugPrint('[HomeScreen] onDeviceUpdated response: ${response.statusCode} ${response.body}');
 
                                           if (response.statusCode != 200) {
                                             debugPrint(
-                                              'Update device failed:  ',
+                                              'Update device failed: ${response.statusCode} ${response.body}',
                                             );
                                           }
                                         } catch (error) {
                                           debugPrint(
-                                              'Update device error: ');
+                                              'Update device error: $error');
                                         }
 
                                         await _saveDevices(
