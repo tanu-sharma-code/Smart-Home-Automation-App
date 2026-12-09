@@ -20,7 +20,7 @@ const Uuid uuid = Uuid();
 // Local FastAPI dev server (`hcm_ble_server`): port 8010 (or `adb reverse tcp:8010 tcp:8010`).
 const String _envBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
-  defaultValue: 'http://192.168.1.25:8010',
+  defaultValue: 'https://ble.216.48.181.54.nip.io',
 );
 
 String get baseUrl {
