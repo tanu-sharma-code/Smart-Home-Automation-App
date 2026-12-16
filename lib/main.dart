@@ -952,6 +952,14 @@ void initState() {
   }
 }
   bool isLoadingDevices = false;
+  final Map<String, DateTime> _lastLocalDeviceUpdate = {};
+
+  String _localDeviceKey(Map<String, String> device) {
+    final id = (device['deviceId'] ?? device['id'] ?? '').trim();
+    if (id.isNotEmpty) return 'id:$id';
+    final mac = (device['MAC'] ?? device['mac'] ?? device['address'] ?? '').trim().toLowerCase();
+    return 'mac:$mac';
+  }
 
   // Current backend device APIs are enabled only for Email MASTER accounts.
  // Email MASTER and Phone OWNER both can use device backend.
@@ -984,8 +992,7 @@ bool get canUseDeviceBackend {
       'roomName': (item['roomName'] ?? '').toString(),
     };
 
-    final maxRelay = relayCount > 4 ? relayCount : 4;
-    for (var r = 1; r <= maxRelay; r++) {
+    for (var r = 1; r <= relayCount; r++) {
       final itemRName = (item['relay${r}Name'] ?? '').toString();
       result['relay${r}Name'] = (itemRName.isEmpty || itemRName == 'Relay $r') ? 'Device $r' : itemRName;
       result['relay${r}State'] =
@@ -1153,7 +1160,28 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                 sDev['roomName'] = localMatch['roomName']!;
               }
 
-              final rCount = int.tryParse(sDev['relay'] ?? localMatch['relay'] ?? '4') ?? 4;
+              final lastUpdated = _lastLocalDeviceUpdate[_localDeviceKey(localMatch)];
+              final isLocallyRecent = lastUpdated != null &&
+                  DateTime.now().difference(lastUpdated).inSeconds < 20;
+              final isLocallyConnected = localMatch['connected'] == 'true';
+
+              // If device is actively connected or was just updated by hardware/local user,
+              // preserve local relay count so 5s server polls don't revert UI before PUT completes.
+              if ((isLocallyConnected || isLocallyRecent) &&
+                  (localMatch['relay'] ?? '').isNotEmpty) {
+                sDev['relay'] = localMatch['relay']!;
+                if (isLocallyConnected) {
+                  sDev['connected'] = 'true';
+                }
+              }
+
+              final rCount = int.tryParse(sDev['relay'] ?? localMatch['relay'] ?? '2') ?? 2;
+              for (var r = rCount + 1; r <= 32; r++) {
+                sDev.remove('relay${r}Name');
+                sDev.remove('relay${r}State');
+                sDev.remove('relay${r}On');
+              }
+
               for (var r = 1; r <= rCount; r++) {
                 final localRName = localMatch['relay${r}Name'];
                 final serverRName = sDev['relay${r}Name'];
@@ -1169,8 +1197,8 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                   sDev['relay${r}Name'] = localRName.trim();
                 }
 
-                // If device was actively connected locally, preserve active relay states
-                if (localMatch['connected'] == 'true') {
+                // If device was actively connected locally or recently updated, preserve active relay states
+                if (isLocallyConnected || isLocallyRecent) {
                   if (localMatch.containsKey('relay${r}State')) {
                     sDev['relay${r}State'] = localMatch['relay${r}State']!;
                   }
@@ -1853,10 +1881,25 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                                           },
                                         );
 
+                                        final int relayCount = int.tryParse(
+                                                updatedDevice['relay'] ?? '2') ??
+                                            2;
+                                        final cleanedDevice =
+                                            Map<String, String>.from(updatedDevice);
+                                        cleanedDevice['relay'] =
+                                            relayCount.toString();
+                                        for (var r = relayCount + 1; r <= 32; r++) {
+                                          cleanedDevice.remove('relay${r}Name');
+                                          cleanedDevice.remove('relay${r}State');
+                                          cleanedDevice.remove('relay${r}On');
+                                        }
+
+                                        _lastLocalDeviceUpdate[
+                                            _localDeviceKey(cleanedDevice)] = DateTime.now();
+
                                         if (deviceIndex != -1) {
                                           setState(() {
-                                            devices[deviceIndex] =
-                                                Map<String, String>.from(updatedDevice);
+                                            devices[deviceIndex] = cleanedDevice;
                                           });
                                         }
 
@@ -1868,37 +1911,25 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
 
                                         try {
                                           final deviceId =
-                                              updatedDevice['deviceId'] ?? updatedDevice['id'];
+                                              cleanedDevice['deviceId'] ?? cleanedDevice['id'];
 
                                           if (deviceId == null ||
                                               deviceId.isEmpty) return;
 
-                                          int relayCount = int.tryParse(
-                                                  updatedDevice['relay'] ??
-                                                      '4') ??
-                                              4;
-                                          for (var r = 1; r <= 32; r++) {
-                                            if (updatedDevice.containsKey('relay${r}Name') ||
-                                                updatedDevice.containsKey('relay${r}State') ||
-                                                updatedDevice.containsKey('relay${r}On')) {
-                                              if (r > relayCount) relayCount = r;
-                                            }
-                                          }
-
                                           final payload = <String, dynamic>{
-                                            'name': updatedDevice['name'] ?? '',
-                                            'roomName': updatedDevice['roomName'] ?? '',
+                                            'name': cleanedDevice['name'] ?? '',
+                                            'roomName': cleanedDevice['roomName'] ?? '',
                                             'relay': relayCount,
                                           };
 
                                           for (var r = 1; r <= relayCount; r++) {
-                                            final rName = updatedDevice['relay${r}Name'];
+                                            final rName = cleanedDevice['relay${r}Name'];
                                             payload['relay${r}Name'] = (rName == null || rName.isEmpty || rName == 'Relay $r')
                                                 ? 'Device $r'
                                                 : rName;
                                             payload['relay${r}State'] =
-                                                updatedDevice['relay${r}State'] == 'true' ||
-                                                updatedDevice['relay${r}On'] == 'true';
+                                                cleanedDevice['relay${r}State'] == 'true' ||
+                                                cleanedDevice['relay${r}On'] == 'true';
                                           }
 
                                           debugPrint('[HomeScreen] onDeviceUpdated PUT to /devices/$deviceId with payload: $payload');
@@ -2122,6 +2153,8 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
 
   Timer? _autoReconnectTimer;
   bool _userManuallyDisconnected = false;
+  OverlayEntry? _activeToastEntry;
+  Timer? _toastTimer;
 
   int get relayCount => int.tryParse(widget.device['relay'] ?? '4') ?? 4;
   String get deviceMac =>
@@ -2142,14 +2175,19 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     final map = Map<String, String>.from(widget.device);
     final count = relayCount;
     map['relay'] = count.toString();
+    for (var r = count + 1; r <= 32; r++) {
+      map.remove('relay${r}Name');
+      map.remove('relay${r}State');
+      map.remove('relay${r}On');
+    }
     for (var r = 1; r <= count; r++) {
       final name = relayNames[r];
-      map['relayName'] = (name == null || name.trim().isEmpty || name == 'Relay ')
-          ? 'Device '
+      map['relay${r}Name'] = (name == null || name.trim().isEmpty || name == 'Relay $r')
+          ? 'Device $r'
           : name.trim();
       final stateVal = (relayStates[r] == true).toString();
-      map['relayState'] = stateVal;
-      map['relayOn'] = stateVal;
+      map['relay${r}State'] = stateVal;
+      map['relay${r}On'] = stateVal;
     }
     return map;
   }
@@ -2160,8 +2198,7 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     WidgetsBinding.instance.addObserver(this);
 
     final count = relayCount;
-    final maxR = count > 4 ? count : 4;
-    for (var i = 1; i <= maxR; i++) {
+    for (var i = 1; i <= count; i++) {
       final name = widget.device['relay${i}Name'];
       relayNames[i] = (name == null || name.trim().isEmpty || name == 'Relay $i')
           ? 'Device $i'
@@ -2216,6 +2253,8 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _toastTimer?.cancel();
+    _removeTopToast();
     _autoReconnectTimer?.cancel();
     deviceDetailsSyncTimer?.cancel();
     _connectionSubscription?.cancel();
@@ -2236,13 +2275,59 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     super.dispose();
   }
 
-  void showMessage(String message) {
+  void _removeTopToast() {
+    _activeToastEntry?.remove();
+    _activeToastEntry = null;
+  }
+
+  void _showTopToast({
+    required String title,
+    String? subtitle,
+    required IconData icon,
+    required Color accentColor,
+    String? badgeText,
+    Duration duration = const Duration(milliseconds: 2200),
+  }) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 2),
+    _toastTimer?.cancel();
+    _removeTopToast();
+
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (ctx) => _TopToastBanner(
+        title: title,
+        subtitle: subtitle,
+        icon: icon,
+        accentColor: accentColor,
+        badgeText: badgeText,
+        isDark: isDark,
+        onDismiss: () {
+          if (_activeToastEntry == entry) {
+            _toastTimer?.cancel();
+            _removeTopToast();
+          }
+        },
       ),
+    );
+
+    _activeToastEntry = entry;
+    overlay.insert(entry);
+    _toastTimer = Timer(duration, () {
+      if (_activeToastEntry == entry) {
+        _removeTopToast();
+      }
+    });
+  }
+
+  void showMessage(String message) {
+    _showTopToast(
+      title: message,
+      icon: Icons.info_outline_rounded,
+      accentColor: const Color(0xFF00B4D8),
     );
   }
 
@@ -2671,13 +2756,23 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
             : 'Connected (No write characteristic)';
       });
 
-      if (!isAutoConnect) {
-        if (writeChar != null) {
-          showMessage('BLE connected. Ready to control relays.');
-        } else {
-          showMessage(
-              'Connected to device, but no writable characteristic found.');
-        }
+      if (writeChar != null) {
+        final roomName = (widget.device['roomName'] ?? '').trim();
+        final deviceName =
+            (widget.device['name'] ?? widget.device['device_name'] ?? '').trim();
+        final roomLabel = roomName.isNotEmpty
+            ? roomName
+            : (deviceName.isNotEmpty ? deviceName : 'Device');
+        _showTopToast(
+          title: 'Connected to $roomLabel',
+          subtitle: (deviceName.isNotEmpty && deviceName != roomLabel)
+              ? '$deviceName • Ready to control'
+              : 'Ready to control',
+          icon: Icons.bluetooth_connected_rounded,
+          accentColor: const Color(0xFF10B981),
+          badgeText: 'LIVE',
+          duration: const Duration(milliseconds: 2400),
+        );
       }
     } catch (e) {
       debugPrint('BLE connect error: $e');
@@ -2687,11 +2782,6 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
           isConnecting = false;
           connectionStatus = 'Connection failed';
         });
-        if (!isAutoConnect) {
-          showMessage(
-            'Failed to connect to BLE device. If using two phones, make sure the other phone has disconnected or closed the app.',
-          );
-        }
       }
     }
   }
@@ -2730,7 +2820,11 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     debugPrint('HARDWARE JSON RECEIVED FROM DEVICE: $data');
 
     final newRelayStr = data['relay']?.toString();
-    final newRelayCount = int.tryParse(newRelayStr ?? '') ?? relayCount;
+    final parsedRelayCount = int.tryParse(newRelayStr ?? '');
+    final previousRelayCount = relayCount;
+    final newRelayCount = (parsedRelayCount != null && parsedRelayCount > 0)
+        ? parsedRelayCount
+        : previousRelayCount;
     final statusList = data['status'];
 
     if (!mounted) return;
@@ -2738,8 +2832,29 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     _lastHardwareSyncTime = DateTime.now();
 
     setState(() {
-      if (newRelayStr != null) {
+      widget.device['connected'] = 'true';
+
+      if (parsedRelayCount != null && parsedRelayCount > 0) {
         widget.device['relay'] = newRelayCount.toString();
+        if (newRelayCount < previousRelayCount) {
+          for (var r = newRelayCount + 1; r <= 32; r++) {
+            relayNames.remove(r);
+            relayStates.remove(r);
+            widget.device.remove('relay${r}Name');
+            widget.device.remove('relay${r}State');
+            widget.device.remove('relay${r}On');
+          }
+        } else if (newRelayCount > previousRelayCount) {
+          for (var r = previousRelayCount + 1; r <= newRelayCount; r++) {
+            final existingName = widget.device['relay${r}Name'];
+            relayNames[r] ??= (existingName == null ||
+                    existingName.trim().isEmpty ||
+                    existingName == 'Relay $r')
+                ? 'Device $r'
+                : existingName;
+            relayStates[r] ??= false;
+          }
+        }
       }
       if (data['device_name'] != null &&
           data['device_name'].toString().isNotEmpty) {
@@ -2750,9 +2865,12 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
         widget.device['MAC'] = data['MAC'].toString();
       }
 
-      // Sequentially map status list [0, 0, 0, 0] to Relay 1, Relay 2, etc.
+      // Sequentially map status list [0, 0, ...] to Relay 1, Relay 2, etc. up to newRelayCount
       if (statusList is List) {
-        for (var i = 0; i < statusList.length; i++) {
+        final limit = statusList.length < newRelayCount
+            ? statusList.length
+            : newRelayCount;
+        for (var i = 0; i < limit; i++) {
           final rNum = i + 1;
           final isOn = statusList[i] == 1 ||
               statusList[i] == '1' ||
@@ -2799,7 +2917,15 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     final rTitle = (rawTitle == null || rawTitle.trim().isEmpty || rawTitle == 'Relay $relayNumber')
         ? 'Device $relayNumber'
         : rawTitle;
-    showMessage('$rTitle turned ${value ? 'ON' : 'OFF'}');
+    final relayColor = relayPalette[(relayNumber - 1) % relayPalette.length];
+    _showTopToast(
+      title: rTitle,
+      subtitle: value ? 'Switched ON' : 'Switched OFF',
+      icon: Icons.power_settings_new_rounded,
+      accentColor: value ? relayColor : const Color(0xFF64748B),
+      badgeText: value ? 'ON' : 'OFF',
+      duration: const Duration(milliseconds: 1600),
+    );
 
     // 3. Send via BLE if this is a BLE device
     if (isBleDevice) {
@@ -2843,6 +2969,16 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
 
       if (!mounted || latestDevice == null) return;
 
+      final now = DateTime.now();
+      final hardwareRecent = _lastHardwareSyncTime != null &&
+          now.difference(_lastHardwareSyncTime!).inSeconds < 30;
+      final hardwareAuthoritative = isConnected || hardwareRecent;
+      final currentRelayCount = relayCount;
+      final serverRelayCount =
+          int.tryParse(latestDevice['relay'] ?? '') ?? currentRelayCount;
+      final bool serverRelayDiffersFromHardware =
+          hardwareAuthoritative && serverRelayCount != currentRelayCount;
+
       setState(() {
         if (latestDevice['name'] != null && latestDevice['name']!.isNotEmpty) {
           widget.device['name'] = latestDevice['name']!;
@@ -2852,28 +2988,44 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
           widget.device['roomName'] = latestDevice['roomName']!;
         }
 
-        final serverRelayCount =
-            int.tryParse(latestDevice['relay'] ?? '') ?? relayCount;
-        widget.device['relay'] = serverRelayCount.toString();
+        // Only accept server relay count when hardware is NOT actively connected/recently synced.
+        if (!hardwareAuthoritative) {
+          widget.device['relay'] = serverRelayCount.toString();
+          if (serverRelayCount < currentRelayCount) {
+            for (var r = serverRelayCount + 1; r <= 32; r++) {
+              relayNames.remove(r);
+              relayStates.remove(r);
+              widget.device.remove('relay${r}Name');
+              widget.device.remove('relay${r}State');
+              widget.device.remove('relay${r}On');
+            }
+          } else if (serverRelayCount > currentRelayCount) {
+            for (var r = currentRelayCount + 1; r <= serverRelayCount; r++) {
+              final existingName = latestDevice['relay${r}Name'];
+              relayNames[r] ??= (existingName == null ||
+                      existingName.trim().isEmpty ||
+                      existingName == 'Relay $r')
+                  ? 'Device $r'
+                  : existingName.trim();
+              relayStates[r] ??= latestDevice['relay${r}State'] == 'true';
+            }
+          }
+        }
 
-        final now = DateTime.now();
-        final maxR = serverRelayCount > relayCount ? serverRelayCount : relayCount;
-        final hardwareRecent = _lastHardwareSyncTime != null &&
-            now.difference(_lastHardwareSyncTime!).inSeconds < 30;
-
-        for (var i = 1; i <= maxR; i++) {
-          final serverName = latestDevice['relayName'];
+        final effectiveRelayCount = relayCount;
+        for (var i = 1; i <= effectiveRelayCount; i++) {
+          final serverName = latestDevice['relay${i}Name'];
           final lastRenamed = lastUserRename[i];
           final isRecentlyRenamed =
               lastRenamed != null && now.difference(lastRenamed).inSeconds < 30;
 
-          // Never overwrite custom local name with backend default 'Device ' or 'Relay '
+          // Never overwrite custom local name with backend default 'Device $i' or 'Relay $i'
           if (!isRecentlyRenamed && serverName != null && serverName.trim().isNotEmpty) {
             final cleanServerName = serverName.trim();
-            if (cleanServerName != 'Relay ' && cleanServerName != 'Device ') {
+            if (cleanServerName != 'Relay $i' && cleanServerName != 'Device $i') {
               relayNames[i] = cleanServerName;
-            } else if (relayNames[i] == null || relayNames[i]!.isEmpty || relayNames[i] == 'Relay ') {
-              relayNames[i] = 'Device ';
+            } else if (relayNames[i] == null || relayNames[i]!.isEmpty || relayNames[i] == 'Relay $i') {
+              relayNames[i] = 'Device $i';
             }
           }
 
@@ -2882,16 +3034,20 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
               lastToggled != null && now.difference(lastToggled).inSeconds < 10;
 
           // When BLE is connected or hardware synced recently, physical hardware is ground truth
-          if (!isConnected &&
-              !hardwareRecent &&
+          if (!hardwareAuthoritative &&
               !isRecent &&
-              latestDevice.containsKey('relayState')) {
-            relayStates[i] = latestDevice['relayState'] == 'true';
+              latestDevice.containsKey('relay${i}State')) {
+            relayStates[i] = latestDevice['relay${i}State'] == 'true';
           }
         }
 
         widget.device.addAll(_buildCurrentDeviceMap());
       });
+
+      // If hardware is authoritative and server still has an outdated relay count, push hardware count to server.
+      if (serverRelayDiffersFromHardware) {
+        widget.onDeviceUpdated(_buildCurrentDeviceMap());
+      }
     } catch (error) {
       debugPrint('Device details sync error: ');
     } finally {
@@ -3023,10 +3179,12 @@ Future<void> editDeviceDetails() async {
 
   widget.onDeviceUpdated(_buildCurrentDeviceMap());
 
-  ScaffoldMessenger.of(context).showSnackBar(
-    const SnackBar(
-      content: Text('Device details updated in JSON.'),
-    ),
+  _showTopToast(
+    title: 'Updated ${result['name']}',
+    subtitle: 'Room: ${result['roomName']}',
+    icon: Icons.edit_rounded,
+    accentColor: const Color(0xFF00B4D8),
+    badgeText: 'SAVED',
   );
 }
 
@@ -3088,8 +3246,12 @@ Future<void> editDeviceDetails() async {
 
     widget.onDeviceUpdated(_buildCurrentDeviceMap());
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Device $relayNumber name saved.')),
+    _showTopToast(
+      title: 'Renamed to ${result.trim()}',
+      subtitle: 'Switch $relayNumber updated',
+      icon: Icons.edit_rounded,
+      accentColor: relayPalette[(relayNumber - 1) % relayPalette.length],
+      badgeText: 'SAVED',
     );
   }
 
@@ -4689,6 +4851,175 @@ class RoofPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) {
     return false;
+  }
+}
+
+class _TopToastBanner extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final IconData icon;
+  final Color accentColor;
+  final String? badgeText;
+  final bool isDark;
+  final VoidCallback onDismiss;
+
+  const _TopToastBanner({
+    required this.title,
+    this.subtitle,
+    required this.icon,
+    required this.accentColor,
+    this.badgeText,
+    required this.isDark,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final topOffset = MediaQuery.of(context).padding.top + 10;
+    final bgColor = isDark ? const Color(0xFF17143D) : Colors.white;
+    final borderColor = accentColor.withValues(alpha: isDark ? 0.55 : 0.35);
+
+    return Positioned(
+      top: topOffset,
+      left: 16,
+      right: 16,
+      child: IgnorePointer(
+        ignoring: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              builder: (context, t, child) {
+                return Opacity(
+                  opacity: t,
+                  child: Transform.translate(
+                    offset: Offset(0, (1 - t) * -18),
+                    child: child,
+                  ),
+                );
+              },
+              child: GestureDetector(
+                onTap: onDismiss,
+                onVerticalDragEnd: (details) {
+                  if ((details.primaryVelocity ?? 0) < -100) {
+                    onDismiss();
+                  }
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      color: bgColor.withValues(alpha: isDark ? 0.96 : 0.98),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: borderColor, width: 1.2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accentColor.withValues(alpha: isDark ? 0.22 : 0.16),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
+                        ),
+                        const BoxShadow(
+                          color: Color(0x28000000),
+                          blurRadius: 12,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: accentColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Icon(
+                            icon,
+                            color: accentColor,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isDark
+                                      ? Colors.white
+                                      : const Color(0xFF0F172A),
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.1,
+                                ),
+                              ),
+                              if (subtitle != null && subtitle!.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  subtitle!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isDark
+                                        ? const Color(0xFFB4B6D6)
+                                        : const Color(0xFF64748B),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (badgeText != null && badgeText!.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accentColor.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: accentColor.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Text(
+                              badgeText!,
+                              style: TextStyle(
+                                color: accentColor,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
