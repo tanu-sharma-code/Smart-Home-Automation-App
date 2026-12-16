@@ -214,10 +214,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   void showMessage(String message) {
     if (!mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    TopToast.showMessage(context, message);
   }
 
   String get endpointForSend {
@@ -1282,9 +1279,7 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
 
   void _showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    TopToast.showMessage(context, message);
   }
 
   Future<void> openConfigurePage() async {
@@ -2153,8 +2148,6 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
 
   Timer? _autoReconnectTimer;
   bool _userManuallyDisconnected = false;
-  OverlayEntry? _activeToastEntry;
-  Timer? _toastTimer;
 
   int get relayCount => int.tryParse(widget.device['relay'] ?? '4') ?? 4;
   String get deviceMac =>
@@ -2253,8 +2246,7 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _toastTimer?.cancel();
-    _removeTopToast();
+    TopToast.dismiss();
     _autoReconnectTimer?.cancel();
     deviceDetailsSyncTimer?.cancel();
     _connectionSubscription?.cancel();
@@ -2275,11 +2267,6 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     super.dispose();
   }
 
-  void _removeTopToast() {
-    _activeToastEntry?.remove();
-    _activeToastEntry = null;
-  }
-
   void _showTopToast({
     required String title,
     String? subtitle,
@@ -2289,46 +2276,20 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     Duration duration = const Duration(milliseconds: 2200),
   }) {
     if (!mounted) return;
-    _toastTimer?.cancel();
-    _removeTopToast();
-
-    final overlay = Overlay.maybeOf(context);
-    if (overlay == null) return;
-
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    late OverlayEntry entry;
-    entry = OverlayEntry(
-      builder: (ctx) => _TopToastBanner(
-        title: title,
-        subtitle: subtitle,
-        icon: icon,
-        accentColor: accentColor,
-        badgeText: badgeText,
-        isDark: isDark,
-        onDismiss: () {
-          if (_activeToastEntry == entry) {
-            _toastTimer?.cancel();
-            _removeTopToast();
-          }
-        },
-      ),
+    TopToast.show(
+      context,
+      title: title,
+      subtitle: subtitle,
+      icon: icon,
+      accentColor: accentColor,
+      badgeText: badgeText,
+      duration: duration,
     );
-
-    _activeToastEntry = entry;
-    overlay.insert(entry);
-    _toastTimer = Timer(duration, () {
-      if (_activeToastEntry == entry) {
-        _removeTopToast();
-      }
-    });
   }
 
   void showMessage(String message) {
-    _showTopToast(
-      title: message,
-      icon: Icons.info_outline_rounded,
-      accentColor: const Color(0xFF00B4D8),
-    );
+    if (!mounted) return;
+    TopToast.showMessage(context, message);
   }
 
   // ========================================================
@@ -3664,9 +3625,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
 
   void showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    TopToast.showMessage(context, message);
   }
 
   Future<void> scanForDevices() async {
@@ -4851,6 +4810,105 @@ class RoofPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) {
     return false;
+  }
+}
+
+class TopToast {
+  static OverlayEntry? _activeEntry;
+  static Timer? _timer;
+
+  static void dismiss() {
+    _timer?.cancel();
+    _timer = null;
+    _activeEntry?.remove();
+    _activeEntry = null;
+  }
+
+  static void show(
+    BuildContext context, {
+    required String title,
+    String? subtitle,
+    required IconData icon,
+    required Color accentColor,
+    String? badgeText,
+    Duration duration = const Duration(milliseconds: 2200),
+  }) {
+    dismiss();
+
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (ctx) => _TopToastBanner(
+        title: title,
+        subtitle: subtitle,
+        icon: icon,
+        accentColor: accentColor,
+        badgeText: badgeText,
+        isDark: isDark,
+        onDismiss: () {
+          if (_activeEntry == entry) {
+            dismiss();
+          }
+        },
+      ),
+    );
+
+    _activeEntry = entry;
+    overlay.insert(entry);
+    _timer = Timer(duration, () {
+      if (_activeEntry == entry) {
+        dismiss();
+      }
+    });
+  }
+
+  static void showMessage(BuildContext context, String message) {
+    final lower = message.toLowerCase();
+    IconData icon = Icons.info_outline_rounded;
+    Color accent = const Color(0xFF00B4D8);
+    String? badge;
+
+    if (lower.contains('fail') ||
+        lower.contains('error') ||
+        lower.contains('cannot') ||
+        lower.contains('nahi') ||
+        lower.contains('missing') ||
+        lower.contains('invalid') ||
+        lower.contains('required') ||
+        lower.contains('please') ||
+        lower.contains('already') ||
+        lower.contains('permission') ||
+        lower.contains('turn on') ||
+        lower.contains('not support') ||
+        lower.contains('no ')) {
+      icon = Icons.warning_amber_rounded;
+      accent = const Color(0xFFF59E0B);
+    } else if (lower.contains('scan') || lower.contains('connecting')) {
+      icon = Icons.radar_rounded;
+      accent = const Color(0xFF00B4D8);
+    } else if (lower.contains('success') ||
+        lower.contains('added') ||
+        lower.contains('connected') ||
+        lower.contains('saved') ||
+        lower.contains('ready') ||
+        lower.contains('deleted') ||
+        lower.contains('removed') ||
+        lower.contains('sent')) {
+      icon = Icons.check_circle_rounded;
+      accent = const Color(0xFF10B981);
+    }
+
+    show(
+      context,
+      title: message,
+      icon: icon,
+      accentColor: accent,
+      badgeText: badge,
+      duration: const Duration(milliseconds: 2400),
+    );
   }
 }
 
