@@ -3475,7 +3475,38 @@ Future<void> editDeviceDetails() async {
               Icons.meeting_room_outlined,
               isDark,
             ),
-            const SizedBox(height: 12),
+          
+            const SizedBox(height: 24),
+
+Card(
+  elevation: 2,
+  shape: RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(16),
+  ),
+  child: ListTile(
+    leading: const CircleAvatar(
+      child: Icon(Icons.schedule),
+    ),
+    title: const Text(
+      'Scheduling',
+      style: TextStyle(fontWeight: FontWeight.bold),
+    ),
+    subtitle: const Text(
+      'Manage automatic relay ON/OFF timings',
+    ),
+    trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+    onTap: () {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => const SchedulePage(),
+        ),
+      );
+    },
+  ),
+),
+
+const SizedBox(height: 24),
             Text(
               'Devices',
               style: TextStyle(
@@ -5080,5 +5111,254 @@ class _TopToastBanner extends StatelessWidget {
     );
   }
 }
+// scheduling /
+
+class SchedulePage extends StatefulWidget {
+  const SchedulePage({super.key});
+
+  @override
+  State<SchedulePage> createState() => _SchedulePageState();
+}
+
+class _UiSchedule {
+  final String relay;
+  final String action;
+  final TimeOfDay time;
+  final List<String> days;
+  bool enabled;
+
+  _UiSchedule({
+    required this.relay,
+    required this.action,
+    required this.time,
+    required this.days,
+    this.enabled = true,
+  });
+}
+
+class _SchedulePageState extends State<SchedulePage> {
+  String selectedRelay = 'Relay 1';
+  String selectedAction = 'ON';
+  TimeOfDay selectedTime = const TimeOfDay(hour: 18, minute: 0);
+
+  final List<String> weekDays = [
+    'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'
+  ];
+
+  final Set<String> selectedDays = {};
+
+  final List<_UiSchedule> schedules = [];
+
+  Future<void> pickTime() async {
+    final time = await showTimePicker(
+      context: context,
+      initialTime: selectedTime,
+    );
+
+    if (time != null) {
+      setState(() {
+        selectedTime = time;
+      });
+    }
+  }
+
+  void addSchedule() {
+    if (selectedDays.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select repeat days')),
+      );
+      return;
+    }
+
+    setState(() {
+      schedules.add(
+        _UiSchedule(
+          relay: selectedRelay,
+          action: selectedAction,
+          time: selectedTime,
+          days: selectedDays.toList(),
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Scheduling'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Create Schedule',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  DropdownButtonFormField<String>(
+                    value: selectedRelay,
+                    decoration: const InputDecoration(
+                      labelText: 'Select Relay',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: List.generate(
+                      4,
+                      (index) => DropdownMenuItem(
+                        value: 'Relay ${index + 1}',
+                        child: Text('Relay ${index + 1}'),
+                      ),
+                    ),
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => selectedRelay = value);
+                      }
+                    },
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  DropdownButtonFormField<String>(
+                    value: selectedAction,
+                    decoration: const InputDecoration(
+                      labelText: 'Action',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'ON', child: Text('Turn ON')),
+                      DropdownMenuItem(value: 'OFF', child: Text('Turn OFF')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => selectedAction = value);
+                      }
+                    },
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.access_time),
+                    title: const Text('Schedule Time'),
+                    subtitle: Text(selectedTime.format(context)),
+                    trailing: const Icon(Icons.edit),
+                    onTap: pickTime,
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  const Text(
+                    'Repeat Days',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  Wrap(
+                    spacing: 8,
+                    children: weekDays.map((day) {
+                      final selected = selectedDays.contains(day);
+
+                      return FilterChip(
+                        label: Text(day),
+                        selected: selected,
+                        onSelected: (value) {
+                          setState(() {
+                            if (value) {
+                              selectedDays.add(day);
+                            } else {
+                              selectedDays.remove(day);
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: addSchedule,
+                      icon: const Icon(Icons.add_alarm),
+                      label: const Text('Add Schedule'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          const Text(
+            'Saved Schedules',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
+          if (schedules.isEmpty)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('No schedules added yet'),
+              ),
+            ),
+
+          ...schedules.asMap().entries.map((entry) {
+            final index = entry.key;
+            final schedule = entry.value;
+
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.schedule),
+                title: Text(
+                  '${schedule.relay} • ${schedule.action}',
+                ),
+                subtitle: Text(
+                  '${schedule.time.format(context)}\n'
+                  '${schedule.days.join(', ')}',
+                ),
+                isThreeLine: true,
+                trailing: Switch(
+                  value: schedule.enabled,
+                  onChanged: (value) {
+                    setState(() {
+                      schedule.enabled = value;
+                    });
+                  },
+                ),
+                onLongPress: () {
+                  setState(() {
+                    schedules.removeAt(index);
+                  });
+                },
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+}
+
+
 
 
