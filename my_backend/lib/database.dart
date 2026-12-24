@@ -18,6 +18,13 @@ class AppDatabase {
       )
     ''');
 
+        final homeColumns = db.select('PRAGMA table_info(homes)');
+    if (!homeColumns.any((column) => column['name'] == 'owner_name')) {
+      db.execute(
+        "ALTER TABLE homes ADD COLUMN owner_name TEXT NOT NULL DEFAULT ''",
+      );
+    }
+
     // ==========================================
     // 2. EMAIL OWNER TABLE
     // ==========================================
@@ -27,6 +34,14 @@ class AppDatabase {
         email TEXT PRIMARY KEY,
         phone TEXT,
         home_id TEXT NOT NULL UNIQUE
+      )
+    ''');
+     // USER NAME + PASSWORD TABLE
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS user_credentials (
+        identity TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        password_hash TEXT NOT NULL
       )
     ''');
 
@@ -43,6 +58,26 @@ class AppDatabase {
         status TEXT NOT NULL DEFAULT 'PENDING'
           CHECK (status IN ('PENDING', 'ACTIVE'))
       )
+    ''');
+        // ==========================================
+    // PHONE FAMILY MEMBERS TABLE
+    // ==========================================
+
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS phone_home_members (
+        phone TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        home_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'FAMILY'
+          CHECK (role = 'FAMILY'),
+        status TEXT NOT NULL DEFAULT 'PENDING'
+          CHECK (status IN ('PENDING', 'ACTIVE'))
+      )
+    ''');
+
+    db.execute('''
+      CREATE INDEX IF NOT EXISTS phone_members_by_home
+      ON phone_home_members(home_id)
     ''');
 
     // ==========================================
@@ -114,6 +149,25 @@ class AppDatabase {
     return result.first['owner_phone'] as String;
   }
 
+  
+    void updateOwnerName(String phone, String name) {
+    db.execute(
+      'UPDATE homes SET owner_name = ? WHERE owner_phone = ?',
+      [name.trim(), phone],
+    );
+  }
+
+  String getOwnerName(String phone) {
+    final result = db.select(
+      'SELECT owner_name FROM homes WHERE owner_phone = ? LIMIT 1',
+      [phone],
+    );
+
+    if (result.isEmpty) return '';
+
+    return result.first['owner_name'] as String? ?? '';
+  }
+
   String? getHomeIdByPhone(String phone) {
     final result = db.select(
       'SELECT id FROM homes WHERE owner_phone = ? LIMIT 1',
@@ -123,6 +177,141 @@ class AppDatabase {
     if (result.isEmpty) return null;
 
     return result.first['id'] as String;
+  }
+    // ==========================================
+  // ADD PHONE FAMILY MEMBER
+  // ==========================================
+
+  bool addPhoneFamilyMember(
+    String masterPhone,
+    String memberName,
+    String memberPhone,
+  ) {
+    final master = masterPhone.trim();
+    final name = memberName.trim();
+    final phone = memberPhone.trim();
+
+    // Validate input.
+    if (master.isEmpty || name.isEmpty || phone.isEmpty) {
+      return false;
+    }
+
+    // Master cannot add themselves.
+    if (master == phone) {
+      return false;
+    }
+
+    // Find master's existing Home ID.
+    final homeId = getHomeIdByPhone(master);
+
+    if (homeId == null) {
+      return false;
+    }
+
+    // Member cannot already be an independent owner.
+    if (getHomeIdByPhone(phone) != null) {
+      return false;
+    }
+
+    // Member phone must be unique.
+    final existingMember = db.select(
+      'SELECT phone FROM phone_home_members WHERE phone = ?',
+      [phone],
+    );
+
+    if (existingMember.isNotEmpty) {
+      return false;
+    }
+
+    // Save member with master's Home ID.
+    final statement = db.prepare('''
+      INSERT INTO phone_home_members (
+        phone, name, home_id, role, status
+      )
+      VALUES (?, ?, ?, 'FAMILY', 'PENDING')
+    ''');
+
+    try {
+      statement.execute([phone, name, homeId]);
+      return true;
+    } finally {
+      statement.close();
+    }
+  }
+    // ==========================================
+  // GET FAMILY MEMBER HOME ID
+  // ==========================================
+
+  String? getFamilyHomeIdByPhone(String phone) {
+    final result = db.select(
+      '''
+      SELECT home_id
+      FROM phone_home_members
+      WHERE phone = ? AND status = 'ACTIVE'
+      LIMIT 1
+      ''',
+      [phone.trim()],
+    );
+
+    if (result.isEmpty) return null;
+
+    return result.first['home_id'] as String;
+  }
+  String? getFamilyNameByPhone(String phone) {
+  final result = db.select(
+    '''
+    SELECT name
+    FROM phone_home_members
+    WHERE phone = ?
+    LIMIT 1
+    ''',
+    [phone.trim()],
+  );
+
+  if (result.isEmpty) return null;
+
+  return result.first['name'] as String;
+}
+    // ==========================================
+  // GET PENDING FAMILY MEMBER HOME ID
+  // ==========================================
+
+  String? getPendingFamilyHomeIdByPhone(String phone) {
+    final result = db.select(
+      '''
+      SELECT home_id
+      FROM phone_home_members
+      WHERE phone = ? AND status = 'PENDING'
+      LIMIT 1
+      ''',
+      [phone.trim()],
+    );
+
+    if (result.isEmpty) return null;
+
+    return result.first['home_id'] as String;
+  }
+    // ==========================================
+  // ACTIVATE PHONE FAMILY MEMBER
+  // ==========================================
+
+  bool activatePhoneFamilyMember(String phone) {
+    final statement = db.prepare('''
+      UPDATE phone_home_members
+      SET status = 'ACTIVE'
+      WHERE phone = ? AND status = 'PENDING'
+    ''');
+
+    try {
+      statement.execute([phone.trim()]);
+
+      final changes =
+          db.select('SELECT changes() AS count').first['count'] as int;
+
+      return changes == 1;
+    } finally {
+      statement.close();
+    }
   }
 
   // ==========================================
@@ -154,6 +343,44 @@ class AppDatabase {
 
     return result.first['home_id'] as String;
   }
+    void saveUserCredentials(
+    String identity,
+    String name,
+    String passwordHash,
+  ) {
+    final statement = db.prepare(
+      'INSERT OR REPLACE INTO user_credentials (identity, name, password_hash) VALUES (?, ?, ?)',
+    );
+
+    try {
+      statement.execute([
+        identity.trim().toLowerCase(),
+        name.trim(),
+        passwordHash,
+      ]);
+    } finally {
+      statement.close();
+    }
+  }
+
+  Map<String, String>? getUserCredentials(String identity) {
+  final result = db.select(
+    '''
+    SELECT name, password_hash
+    FROM user_credentials
+    WHERE identity = ?
+    LIMIT 1
+    ''',
+    [identity.trim().toLowerCase()],
+  );
+
+  if (result.isEmpty) return null;
+
+  return {
+    'name': result.first['name'] as String,
+    'passwordHash': result.first['password_hash'] as String,
+  };
+}
 
   void updateEmailUserPhone(String email, String phone) {
     final statement = db.prepare(

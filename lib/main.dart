@@ -26,6 +26,7 @@ const String _envBaseUrl = String.fromEnvironment(
 String get baseUrl {
   return _envBaseUrl;
 }
+const String familyBackendUrl = 'http://127.0.0.1:8081';
 
 // Stores phone-user details and their devices in the app's private folder.
 class UserJsonStorage {
@@ -109,6 +110,7 @@ Future<void> main() async {
   final savedToken = prefs.getString('auth_token');
   final savedHomeId = prefs.getString('auth_home_id');
   final savedIdentity = prefs.getString('auth_identity');
+  final savedName = prefs.getString('auth_name') ?? '';
   final savedMethod = prefs.getString('auth_method') ?? 'email';
   final savedRole = prefs.getString('auth_role');
   final savedRegistered = prefs.getBool('auth_registered') ?? true;
@@ -126,6 +128,7 @@ Future<void> main() async {
     initialScreen = HomeScreen(
       homeId: savedHomeId,
       identity: savedIdentity,
+      name: savedName,
       method: savedMethod == 'phone' ? OtpMethod.phone : OtpMethod.email,
       registered: savedRegistered,
       token: savedToken,
@@ -191,9 +194,13 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  final nameController = TextEditingController();
+  final passwordController = TextEditingController();
+final confirmPasswordController = TextEditingController();
   final emailController = TextEditingController();
   final phoneController = TextEditingController();
   final otpController = TextEditingController();
+  
 
   OtpMethod selectedMethod = OtpMethod.phone;
 
@@ -206,6 +213,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    nameController .dispose();
+     passwordController.dispose();
+    confirmPasswordController.dispose();
     emailController.dispose();
     phoneController.dispose();
     otpController.dispose();
@@ -257,6 +267,51 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> sendOtp() async {
     if (isLoading) return;
+    if (isRegistering) {
+  final name = nameController.text.trim();
+
+  if (name.isEmpty) {
+    showMessage('Please enter your full name.');
+    return;
+  }
+
+  if (name.length < 2) {
+    showMessage('Name must be at least 2 characters.');
+    return;
+  }
+  final password = passwordController.text;
+final confirmPassword = confirmPasswordController.text;
+
+if (password.length < 8) {
+  showMessage('Password must be at least 8 characters.');
+  return;
+}
+
+if (!RegExp(r'[A-Z]').hasMatch(password)) {
+  showMessage('Password must contain an uppercase letter.');
+  return;
+}
+
+if (!RegExp(r'[a-z]').hasMatch(password)) {
+  showMessage('Password must contain a lowercase letter.');
+  return;
+}
+
+if (!RegExp(r'[0-9]').hasMatch(password)) {
+  showMessage('Password must contain a number.');
+  return;
+}
+
+if (!RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
+  showMessage('Password must contain a special character.');
+  return;
+}
+
+if (password != confirmPassword) {
+  showMessage('Passwords do not match.');
+  return;
+}
+}
 
     final email = emailController.text.trim().toLowerCase();
     final phone = phoneController.text.trim();
@@ -287,9 +342,10 @@ class _LoginScreenState extends State<LoginScreen> {
       final Map<String, dynamic> body = isEmail
           ? {'email': email}
           : {
-              'phoneNumber': e164Phone,
-              'action': isRegistering ? 'register' : 'login',
-            };
+    'phoneNumber': e164Phone,
+    'action': isRegistering ? 'register' : 'login',
+    if (isRegistering) 'name': nameController.text.trim(),
+  };
 
       final response = await http
           .post(
@@ -375,14 +431,21 @@ class _LoginScreenState extends State<LoginScreen> {
           ? Uri.parse('$baseUrl/$endpointForVerify')
           : Uri.parse('$baseUrl/api/v1/otp/verify');
 
-      final Map<String, dynamic> requestBody = isEmail
-          ? {'email': email, 'otp': otp}
-          : {
-              'phoneNumber': e164Phone,
-              'otpCode': otp,
-              'transactionId': pendingTransactionId,
-              'action': isRegistering ? 'register' : 'login',
-            };
+    final Map<String, dynamic> requestBody = isEmail
+    ? {
+        'email': email,
+        'otp': otp,
+        if (isRegistering) 'name': nameController.text.trim(),
+        if (isRegistering) 'password': passwordController.text,
+      }
+    : {
+        'phoneNumber': e164Phone,
+        'otpCode': otp,
+        'transactionId': pendingTransactionId,
+        'action': isRegistering ? 'register' : 'login',
+        if (isRegistering) 'name': nameController.text.trim(),
+        if (isRegistering) 'password': passwordController.text,
+      };
 
       final response = await http
           .post(
@@ -423,9 +486,15 @@ class _LoginScreenState extends State<LoginScreen> {
 
           // Persist session so user stays logged in
           final prefs = await SharedPreferences.getInstance();
+          final responseName = data['name']?.toString().trim() ?? '';
+
+final name = responseName.isNotEmpty
+    ? responseName
+    : (isRegistering ? nameController.text.trim() : '');
           await prefs.setString('auth_token', token);
           await prefs.setString('auth_home_id', homeId);
           await prefs.setString('auth_identity', identity);
+          await prefs.setString('auth_name', name);
           await prefs.setString('auth_method', method.name);
           await prefs.setString('auth_role', role);
           await prefs.setBool('auth_registered', registered);
@@ -441,6 +510,7 @@ class _LoginScreenState extends State<LoginScreen> {
               builder: (_) => HomeScreen(
                 homeId: homeId,
                 identity: identity,
+                name: name,
                 method: method,
                 registered: registered,
                 token: token,
@@ -637,6 +707,46 @@ class _LoginScreenState extends State<LoginScreen> {
                       ],
                     ),
                     const SizedBox(height: 20),
+                    if (isRegistering)
+  TextField(
+    controller: nameController,
+    enabled: !otpRequested && !isLoading,
+    textCapitalization: TextCapitalization.words,
+    keyboardType: TextInputType.name,
+    style: const TextStyle(color: Colors.white),
+    decoration: inputDecoration(
+      hint: 'Full Name',
+      icon: Icons.person_outline,
+    ),
+  ),
+if (isRegistering)
+  const SizedBox(height: 18),
+  if (isRegistering)
+  TextField(
+    controller: passwordController,
+    enabled: !otpRequested && !isLoading,
+    obscureText: true,
+    style: const TextStyle(color: Colors.white),
+    decoration: inputDecoration(
+      hint: 'Create Password',
+      icon: Icons.lock_outline,
+    ),
+  ),
+if (isRegistering)
+  const SizedBox(height: 18),
+if (isRegistering)
+  TextField(
+    controller: confirmPasswordController,
+    enabled: !otpRequested && !isLoading,
+    obscureText: true,
+    style: const TextStyle(color: Colors.white),
+    decoration: inputDecoration(
+      hint: 'Confirm Password',
+      icon: Icons.lock_outline,
+    ),
+  ),
+if (isRegistering)
+  const SizedBox(height: 18),
                     if (isEmail)
                       TextField(
                         controller: emailController,
@@ -808,10 +918,460 @@ class _LoginScreenState extends State<LoginScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
+TextButton.icon(
+  onPressed: isLoading
+      ? null
+      : () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const FamilyAccessPage(),
+            ),
+          );
+        },
+  icon: const Icon(
+    Icons.family_restroom,
+    color: Color(0xFFAA85FF),
+  ),
+  label: const Text(
+    'Family Member Login',
+    style: TextStyle(
+      color: Color(0xFFAA85FF),
+      fontWeight: FontWeight.bold,
+    ),
+  ),
+),
+                    const SizedBox(height: 12),
                   ],
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FamilyAccessPage extends StatefulWidget {
+  const FamilyAccessPage({super.key});
+
+  @override
+  State<FamilyAccessPage> createState() =>
+      _FamilyAccessPageState();
+}
+
+class _FamilyAccessPageState extends State<FamilyAccessPage> {
+  final phoneController = TextEditingController();
+  final otpController = TextEditingController();
+  final passwordController = TextEditingController();
+  final confirmPasswordController = TextEditingController();
+
+  bool isFirstTime = true;
+  bool isLoading = false;
+  bool otpSent = false;
+
+  String? passwordTicket;
+
+  @override
+  void dispose() {
+    phoneController.dispose();
+    otpController.dispose();
+    passwordController.dispose();
+    confirmPasswordController.dispose();
+    super.dispose();
+  }
+
+  void showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<Map<String, dynamic>?> postRequest(
+    String endpoint,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await http.post(
+      Uri.parse('$familyBackendUrl/$endpoint'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(body),
+    ).timeout(const Duration(seconds: 20));
+
+    final decoded = jsonDecode(response.body);
+
+    if (decoded is! Map) {
+      showMessage('Invalid server response.');
+      return null;
+    }
+
+    final data = Map<String, dynamic>.from(decoded);
+
+    if (response.statusCode != 200 ||
+        data['success'] != true) {
+      showMessage(
+        data['message']?.toString() ?? 'Request failed.',
+      );
+      return null;
+    }
+
+    return data;
+  }
+
+  Future<void> sendFamilyOtp() async {
+    final phone = phoneController.text.trim();
+
+    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
+      showMessage('Enter valid 10-digit phone number.');
+      return;
+    }
+
+    setState(() => isLoading = true);
+
+    try {
+      final data = await postRequest(
+        'family-send-otp',
+        {'phone': phone},
+      );
+
+      if (!mounted) return;
+
+      if (data != null) {
+        setState(() => otpSent = true);
+        showMessage(
+          'OTP requested. Check backend terminal for demo OTP.',
+        );
+      }
+    } catch (e) {
+      showMessage('Cannot connect to backend.');
+      debugPrint('Family OTP error: $e');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> verifyFamilyOtp() async {
+    final phone = phoneController.text.trim();
+    final otp = otpController.text.trim();
+
+    if (otp.length != 6) {
+      showMessage('Enter valid 6-digit OTP.');
+      return;
+    }
+
+    setState(() => isLoading = true);
+
+    try {
+      final data = await postRequest(
+        'verify-family',
+        {
+          'phone': phone,
+          'otp': otp,
+        },
+      );
+
+      if (!mounted) return;
+
+      if (data != null) {
+        setState(() {
+          passwordTicket = data['ticket']?.toString();
+        });
+
+        if (passwordTicket != null) {
+          showMessage('OTP verified. Now create password.');
+        }
+      }
+    } catch (e) {
+      showMessage('Cannot connect to backend.');
+      debugPrint('Family verify error: $e');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> setFamilyPassword() async {
+    final phone = phoneController.text.trim();
+    final password = passwordController.text;
+    final confirm = confirmPasswordController.text;
+
+    if (password != confirm) {
+      showMessage('Passwords do not match.');
+      return;
+    }
+
+    if (password.length < 8 ||
+        !RegExp(r'[A-Z]').hasMatch(password) ||
+        !RegExp(r'[a-z]').hasMatch(password) ||
+        !RegExp(r'[0-9]').hasMatch(password) ||
+        !RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
+      showMessage(
+        'Password needs 8 characters, uppercase, lowercase, number and special character.',
+      );
+      return;
+    }
+
+    setState(() => isLoading = true);
+
+    try {
+      final data = await postRequest(
+        'family-set-password',
+        {
+          'phone': phone,
+          'ticket': passwordTicket,
+          'password': password,
+        },
+      );
+
+      if (!mounted) return;
+
+      if (data != null) {
+        await openFamilyHome(data);
+      }
+    } catch (e) {
+      showMessage('Cannot connect to backend.');
+      debugPrint('Family password setup error: $e');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> familyPasswordLogin() async {
+    final phone = phoneController.text.trim();
+    final password = passwordController.text;
+
+    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone) ||
+        password.isEmpty) {
+      showMessage('Enter phone number and password.');
+      return;
+    }
+
+    setState(() => isLoading = true);
+
+    try {
+      final data = await postRequest(
+        'family-password-login',
+        {
+          'phone': phone,
+          'password': password,
+        },
+      );
+
+      if (!mounted) return;
+
+      if (data != null) {
+        await openFamilyHome(data);
+      }
+    } catch (e) {
+      showMessage('Cannot connect to backend.');
+      debugPrint('Family login error: $e');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> openFamilyHome(Map<String, dynamic> data) async {
+    final token = data['token']?.toString() ?? '';
+    final homeId = data['homeId']?.toString() ?? '';
+    final phone = data['phone']?.toString() ??
+        phoneController.text.trim();
+    final name = data['name']?.toString() ?? '';
+
+    if (token.isEmpty || homeId.isEmpty) {
+      showMessage('Login response is incomplete.');
+      return;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString('auth_token', token);
+    await prefs.setString('auth_home_id', homeId);
+    await prefs.setString('auth_identity', phone);
+    await prefs.setString('auth_name', name);
+    await prefs.setString('auth_method', 'phone');
+    await prefs.setString('auth_role', 'FAMILY');
+    await prefs.setBool('auth_registered', true);
+
+    if (!mounted) return;
+
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => HomeScreen(
+          homeId: homeId,
+          identity: phone,
+          name: name,
+          method: OtpMethod.phone,
+          registered: true,
+          token: token,
+          role: 'FAMILY',
+        ),
+      ),
+      (route) => false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF10102D),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF10102D),
+        foregroundColor: Colors.white,
+        title: const Text('Family Member Access'),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 25),
+              const Icon(
+                Icons.family_restroom,
+                size: 65,
+                color: Color(0xFFAA85FF),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                isFirstTime
+                    ? 'First Time Family Setup'
+                    : 'Family Member Login',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 23,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 25),
+
+              TextField(
+                controller: phoneController,
+                enabled: !isLoading &&
+                    (passwordTicket == null) &&
+                    (!otpSent || !isFirstTime),
+                keyboardType: TextInputType.phone,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(10),
+                ],
+                style: const TextStyle(color: Colors.white),
+                decoration: const InputDecoration(
+                  labelText: 'Phone Number',
+                  prefixText: '+91 ',
+                  labelStyle: TextStyle(color: Colors.white70),
+                  enabledBorder: OutlineInputBorder(
+                    borderSide: BorderSide(color: Color.fromRGBO(255, 255, 255, 0.384)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderSide: BorderSide(color: Colors.white),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 18),
+
+              if (isFirstTime && otpSent && passwordTicket == null)
+                TextField(
+                  controller: otpController,
+                  enabled: !isLoading,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(6),
+                  ],
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'Enter 6-digit OTP',
+                    labelStyle: TextStyle(color: Colors.white70),
+                    enabledBorder: OutlineInputBorder(
+                      borderSide: BorderSide(color: Colors.white38),
+                    ),
+                  ),
+                ),
+
+              if (passwordTicket != null || !isFirstTime) ...[
+                TextField(
+                  controller: passwordController,
+                  enabled: !isLoading,
+                  obscureText: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'Password',
+                    labelStyle: TextStyle(color: Colors.white70),
+                    enabledBorder: OutlineInputBorder(
+                      borderSide: BorderSide(color: Colors.white38),
+                    ),
+                  ),
+                ),
+                if (passwordTicket != null) ...[
+                  const SizedBox(height: 18),
+                  TextField(
+                    controller: confirmPasswordController,
+                    enabled: !isLoading,
+                    obscureText: true,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm Password',
+                      labelStyle: TextStyle(color: Colors.white70),
+                      enabledBorder: OutlineInputBorder(
+                        borderSide: BorderSide(color: Colors.white38),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+
+              const SizedBox(height: 25),
+
+              ElevatedButton(
+                onPressed: isLoading
+                    ? null
+                    : !isFirstTime
+                        ? familyPasswordLogin
+                        : passwordTicket != null
+                            ? setFamilyPassword
+                            : otpSent
+                                ? verifyFamilyOtp
+                                : sendFamilyOtp,
+                child: isLoading
+                    ? const CircularProgressIndicator()
+                    : Text(
+                        !isFirstTime
+                            ? 'Login'
+                            : passwordTicket != null
+                                ? 'Set Password'
+                                : otpSent
+                                    ? 'Verify OTP'
+                                    : 'Send OTP',
+                      ),
+              ),
+
+              const SizedBox(height: 15),
+
+              TextButton(
+                onPressed: isLoading
+                    ? null
+                    : () {
+                        setState(() {
+                          isFirstTime = !isFirstTime;
+                          otpSent = false;
+                          passwordTicket = null;
+                          otpController.clear();
+                          passwordController.clear();
+                          confirmPasswordController.clear();
+                        });
+                      },
+                child: Text(
+                  isFirstTime
+                      ? 'Already have a family password? Login'
+                      : 'First time? Verify OTP and set password',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Color(0xFFAA85FF),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -909,6 +1469,7 @@ class _AnimatedPressableState extends State<AnimatedPressable>
 class HomeScreen extends StatefulWidget {
   final String homeId;
   final String identity;
+  final String name;
   final OtpMethod method;
   final bool registered;
   final String token;
@@ -918,6 +1479,7 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.homeId,
     required this.identity,
+    required this.name,
     required this.method,
     required this.registered,
     required this.token,
@@ -1531,155 +2093,21 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
     );
   }
 
-  void _showProfileModal() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final identity = widget.identity;
-    final initialLetter = identity.isNotEmpty ? identity[0].toUpperCase() : 'U';
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: isDark ? const Color(0xFF17143D) : Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+ void _openProfilePage() {
+  Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) => ProfilePage(
+        name: widget.name,
+        identity: widget.identity,
+        homeId: widget.homeId,
+        method: widget.method,
+        role: widget.role,
+token: widget.token,
+onLogout: _logout,
       ),
-      builder: (sheetContext) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 20),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF332F64) : const Color(0xFFE2E8F0),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                CircleAvatar(
-                  radius: 36,
-                  backgroundColor: const Color(0xFF6D4AFF),
-                  child: Text(
-                    initialLetter,
-                    style: const TextStyle(
-                      fontSize: 32,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  identity,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF6D4AFF).withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    widget.role.toUpperCase(),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF8B80F9),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF221F4B) : const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Home ID',
-                            style: TextStyle(
-                              color: isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B),
-                              fontSize: 14,
-                            ),
-                          ),
-                          Text(
-                            widget.homeId,
-                            style: TextStyle(
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Login Method',
-                            style: TextStyle(
-                              color: isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B),
-                              fontSize: 14,
-                            ),
-                          ),
-                          Text(
-                            widget.method == OtpMethod.email ? 'Email' : 'Phone',
-                            style: TextStyle(
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.redAccent,
-                      side: const BorderSide(color: Colors.redAccent, width: 1.2),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    onPressed: () {
-                      Navigator.pop(sheetContext);
-                      _logout();
-                    },
-                    icon: const Icon(Icons.logout, size: 20),
-                    label: const Text(
-                      'Log Out',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
+    ),
+  );
+}
 
   @override
   Widget build(BuildContext context) {
@@ -1705,15 +2133,39 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
                 color: isDark ? Colors.white : const Color(0xFF0F172A),
               ),
             ),
-          IconButton(
-            tooltip: 'Profile & Account',
-            onPressed: _showProfileModal,
-            icon: Icon(
-              Icons.account_circle_outlined,
-              size: 26,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
-            ),
-          ),
+          Padding(
+  padding: const EdgeInsets.only(right: 8),
+  child: Column(
+    mainAxisAlignment: MainAxisAlignment.center,
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: [
+      Text(
+        widget.name.isNotEmpty ? widget.name : 'User',
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.bold,
+          color: isDark ? Colors.white : const Color(0xFF0F172A),
+        ),
+      ),
+      Text(
+        widget.identity,
+        style: TextStyle(
+          fontSize: 11,
+          color: isDark ? Colors.white70 : Colors.black54,
+        ),
+      ),
+    ],
+  ),
+),
+IconButton(
+  tooltip: 'Profile & Account',
+ onPressed: _openProfilePage,
+  icon: Icon(
+    Icons.account_circle_outlined,
+    size: 26,
+    color: isDark ? Colors.white : const Color(0xFF0F172A),
+  ),
+),
         ],
       ),
       body: SafeArea(
@@ -2099,6 +2551,336 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
   void dispose() {
     deviceSyncTimer?.cancel();
     super.dispose();
+  }
+}
+
+// profile page//
+class ProfilePage extends StatelessWidget {
+  final String name;
+  final String identity;
+  final String homeId;
+  final String token;
+  final OtpMethod method;
+  final String role;
+  final VoidCallback onLogout;
+
+  const ProfilePage({
+    super.key,
+    required this.name,
+    required this.identity,
+    required this.homeId,
+    required this.token,
+    required this.method,
+    required this.role,
+    required this.onLogout,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final displayName = name.isNotEmpty ? name : 'User';
+    final initialLetter =
+        displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U';
+
+    final textColor =
+        isDark ? Colors.white : const Color(0xFF0F172A);
+    final secondaryColor =
+        isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B);
+
+    return Scaffold(
+      backgroundColor:
+          isDark ? const Color(0xFF080E28) : const Color(0xFFF4F5F9),
+      appBar: AppBar(
+        title: const Text('My Profile'),
+        backgroundColor:
+            isDark ? const Color(0xFF17143D) : Colors.white,
+        foregroundColor: textColor,
+        elevation: 0,
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const SizedBox(height: 30),
+              CircleAvatar(
+                radius: 48,
+                backgroundColor: const Color(0xFF6D4AFF),
+                child: Text(
+                  initialLetter,
+                  style: const TextStyle(
+                    fontSize: 40,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                displayName,
+                style: TextStyle(
+                  fontSize: 23,
+                  fontWeight: FontWeight.bold,
+                  color: textColor,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                identity,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: secondaryColor,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Chip(
+                label: Text(role.toUpperCase()),
+                backgroundColor:
+                    const Color(0xFF6D4AFF).withOpacity(0.15),
+                labelStyle: const TextStyle(
+                  color: Color(0xFF8B80F9),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 32),
+              Card(
+                color: isDark
+                    ? const Color(0xFF221F4B)
+                    : Colors.white,
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    children: [
+                      _profileDetail(
+                        'Home ID',
+                        homeId,
+                        textColor,
+                        secondaryColor,
+                      ),
+                      const Divider(height: 28),
+                      _profileDetail(
+                        'Login Method',
+                        method == OtpMethod.email ? 'Email' : 'Phone',
+                        textColor,
+                        secondaryColor,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          if (role == 'PHONE_OWNER') ...[
+  SizedBox(
+    width: double.infinity,
+    child: ElevatedButton.icon(
+      onPressed: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => AddMemberPage(token: token),
+          ),
+        );
+      },
+      icon: const Icon(Icons.person_add),
+      label: const Text('Add Member'),
+    ),
+  ),
+  const SizedBox(height: 16),
+],
+              const Spacer(),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    onLogout();
+                  },
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Log Out'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.redAccent,
+                    side: const BorderSide(
+                      color: Colors.redAccent,
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _profileDetail(
+    String title,
+    String value,
+    Color textColor,
+    Color secondaryColor,
+  ) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(title, style: TextStyle(color: secondaryColor)),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              color: textColor,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+// ==========================================
+// ADD FAMILY MEMBER PAGE
+// ==========================================
+
+class AddMemberPage extends StatefulWidget {
+  final String token;
+
+  const AddMemberPage({
+    super.key,
+    required this.token,
+  });
+
+  @override
+  State<AddMemberPage> createState() => _AddMemberPageState();
+}
+
+class _AddMemberPageState extends State<AddMemberPage> {
+  final nameController = TextEditingController();
+  final phoneController = TextEditingController();
+
+  bool isLoading = false;
+
+  Future<void> addMember() async {
+    if (isLoading) return;
+
+    final name = nameController.text.trim();
+    final phone = phoneController.text.trim();
+
+    if (name.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid name')),
+      );
+      return;
+    }
+
+    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter a valid 10-digit phone number'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => isLoading = true);
+
+    try {
+      final response = await http.post(
+       Uri.parse('$familyBackendUrl/add-phone-family'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'name': name,
+          'phone': phone,
+        }),
+      ).timeout(const Duration(seconds: 20));
+print('ADD MEMBER STATUS: ${response.statusCode}');
+print('ADD MEMBER RESPONSE: ${response.body}');
+      final data = jsonDecode(response.body);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            data['message']?.toString() ?? 'Something went wrong',
+          ),
+        ),
+      );
+
+      if (response.statusCode == 200 &&
+          data['success'] == true) {
+        Navigator.pop(context);
+      }
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to connect to server'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => isLoading = false);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    phoneController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Add Family Member'),
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              TextField(
+                controller: nameController,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Member Name',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.person),
+                ),
+              ),
+              const SizedBox(height: 20),
+              TextField(
+                controller: phoneController,
+                keyboardType: TextInputType.phone,
+                maxLength: 10,
+                decoration: const InputDecoration(
+                  labelText: 'Phone Number',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.phone),
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: isLoading ? null : addMember,
+                  child: isLoading
+                      ? const CircularProgressIndicator()
+                      : const Text('Add Member'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -3091,6 +3873,13 @@ Future<void> editDeviceDetails() async {
                 newName = value;
               },
             ),
+           
+
+
+
+
+
+
             const SizedBox(height: 12),
             TextFormField(
               initialValue: newRoom,

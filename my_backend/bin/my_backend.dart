@@ -2,6 +2,8 @@
 import 'dart:convert';
 import 'dart:math';
 
+
+import 'package:bcrypt/bcrypt.dart';
 import 'package:my_backend/database.dart';
 import 'package:my_backend/email_service.dart';
 import 'package:shelf/shelf.dart';
@@ -16,6 +18,7 @@ class PendingOtp {
   final String identity;
   final String action;
   final DateTime expiresAt;
+    final String name;
 
   int failedAttempts = 0;
 
@@ -24,6 +27,7 @@ class PendingOtp {
     required this.identity,
     required this.action,
     required this.expiresAt,
+     required this.name,
   });
 }
 
@@ -55,6 +59,8 @@ void main() async {
   final phoneOtps = <String, PendingOtp>{};
   final emailOtps = <String, PendingOtp>{};
   final sessions = <String, LoginSession>{};
+  final familyPasswordTickets = <String, DateTime>{};
+  final familyPasswordTicketPhones = <String, String>{};
 
   // ==========================================
   // HOME ID GENERATOR
@@ -98,14 +104,16 @@ void main() async {
     return (100000 + random.nextInt(900000)).toString();
   }
 
-  PendingOtp createOtp(
+   PendingOtp createOtp(
     String identity,
     String action,
+    String name,
   ) {
     return PendingOtp(
       code: generateCode(),
       identity: identity,
       action: action,
+      name: name,
       expiresAt: DateTime.now().add(
         const Duration(minutes: 5),
       ),
@@ -251,6 +259,15 @@ bool canManageDevices(LoginSession session) {
 
   return isPhoneOwner || isValidEmailMaster(session);
 }
+bool canViewDevices(LoginSession session) {
+  final isFamilyMember =
+      session.method == 'phone' &&
+      session.role == 'FAMILY' &&
+      database.getFamilyHomeIdByPhone(session.identity) ==
+          session.homeId;
+
+  return canManageDevices(session) || isFamilyMember;
+}
 
   // ==========================================
   // REQUEST HELPERS
@@ -290,7 +307,7 @@ bool canManageDevices(LoginSession session) {
 
   final handler = const Pipeline().addHandler(
     (request) async {
-      final path = request.url.path;
+      final path = request.url.path.replaceFirst('/', '');
       final method = request.method;
 
       // ======================================
@@ -312,7 +329,9 @@ bool canManageDevices(LoginSession session) {
       // ======================================
 
       if (method == 'POST' &&
-          (path == 'register' || path == 'send-otp')) {
+    (path == 'register' ||
+        path == 'send-otp' ||
+        path == 'family-send-otp')) {
         final data = await readJson(request);
 
         if (data == null) {
@@ -323,6 +342,7 @@ bool canManageDevices(LoginSession session) {
         }
 
         final phone = data['phone'];
+                
 
         if (phone is! String || !validPhone(phone)) {
           return jsonResponse(400, {
@@ -331,8 +351,14 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
-        final action =
-            path == 'register' ? 'register' : 'login';
+       final action = path == 'register'
+    ? 'register'
+    : path == 'family-send-otp'
+        ? 'family'
+        : 'login';
+                final name = action == 'register'
+            ? (data['name'] as String? ?? '').trim()
+            : '';
 
         final existingHome =
             database.getHomeIdByPhone(phone);
@@ -345,6 +371,14 @@ bool canManageDevices(LoginSession session) {
                 'Phone already registered. Please log in.',
           });
         }
+                if (action == 'family' &&
+            database.getPendingFamilyHomeIdByPhone(phone) == null) {
+          return jsonResponse(404, {
+            'success': false,
+            'message':
+                'Family member invitation not found. Ask your home owner to add you first.',
+          });
+        }
 
         if (action == 'login' &&
             existingHome == null) {
@@ -355,8 +389,7 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
-        final pending = createOtp(phone, action);
-
+       final pending = createOtp(phone, action, name);
         phoneOtps['$action:$phone'] = pending;
 
         print('----------------------------');
@@ -378,8 +411,9 @@ bool canManageDevices(LoginSession session) {
       // ======================================
 
       if (method == 'POST' &&
-          (path == 'verify-owner' ||
-              path == 'verify-login')) {
+    (path == 'verify-owner' ||
+        path == 'verify-login' ||
+        path == 'verify-family')) {
         final data = await readJson(request);
 
         if (data == null ||
@@ -390,9 +424,11 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
-        final action = path == 'verify-owner'
-            ? 'register'
-            : 'login';
+      final action = path == 'verify-owner'
+    ? 'register'
+    : path == 'verify-family'
+        ? 'family'
+        : 'login';
 
         final enteredOtp = data['otp'] as String;
         final suppliedPhone = data['phone'];
@@ -430,9 +466,10 @@ bool canManageDevices(LoginSession session) {
         final phone = pending.identity;
         String homeId;
 
-        if (action == 'login') {
-          final existing =
-              database.getHomeIdByPhone(phone);
+        if (action == 'login' || action == 'family') { 
+          final existing = action == 'family'
+    ? database.getPendingFamilyHomeIdByPhone(phone)
+    : database.getHomeIdByPhone(phone);
 
           if (existing == null) {
             phoneOtps.remove(entry.key);
@@ -445,6 +482,7 @@ bool canManageDevices(LoginSession session) {
           }
 
           homeId = existing;
+         
         } else {
           if (database.getHomeIdByPhone(phone) !=
               null) {
@@ -463,16 +501,36 @@ bool canManageDevices(LoginSession session) {
             homeId,
             phone,
           );
+
+          database.updateOwnerName(phone, pending.name);
         }
 
         phoneOtps.remove(entry.key);
+        if (action == 'family') {
+  final ticket = generateLoginToken();
 
-        final token = createLoginSession(
-          identity: phone,
-          homeId: homeId,
-          role: 'PHONE_OWNER',
-          method: 'phone',
-        );
+  familyPasswordTickets[ticket] =
+      DateTime.now().add(const Duration(minutes: 10));
+
+  familyPasswordTicketPhones[ticket] = phone;
+
+  return jsonResponse(200, {
+    'success': true,
+    'message': 'OTP verified. Please set your password.',
+    'ticket': ticket,
+    'phone': phone,
+    'homeId': homeId,
+  });
+}
+final memberName = action == 'family'
+    ? database.getFamilyNameByPhone(phone) ?? ''
+    : database.getOwnerName(phone);
+       final token = createLoginSession(
+  identity: phone,
+  homeId: homeId,
+  role: action == 'family' ? 'FAMILY' : 'PHONE_OWNER',
+  method: 'phone',
+);
 
         print(
           'PHONE ${action.toUpperCase()} SUCCESS: $homeId',
@@ -480,16 +538,186 @@ bool canManageDevices(LoginSession session) {
 
         return jsonResponse(200, {
           'success': true,
-          'message': action == 'login'
-              ? 'Login successful'
-              : 'Owner registered successfully',
+          'name': memberName,
+         'message': action == 'family'
+    ? 'Family member login successful'
+    : action == 'login'
+        ? 'Login successful'
+        : 'Owner registered successfully',
           'homeId': homeId,
           'phone': phone,
-          'role': 'PHONE_OWNER',
+         'role': action == 'family' ? 'FAMILY' : 'PHONE_OWNER',
           'token': token,
         });
       }
 
+            // ======================================
+      // FAMILY SET PASSWORD
+      // ======================================
+
+      if (method == 'POST' && path == 'family-set-password') {
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['phone'] is! String ||
+            data['ticket'] is! String ||
+            data['password'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Phone, ticket and password are required.',
+          });
+        }
+
+        final phone = (data['phone'] as String).trim();
+        final ticket = data['ticket'] as String;
+        final password = data['password'] as String;
+
+        final expiry = familyPasswordTickets[ticket];
+        final ticketPhone = familyPasswordTicketPhones[ticket];
+
+        if (expiry == null || ticketPhone == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Invalid password setup ticket.',
+          });
+        }
+
+        if (DateTime.now().isAfter(expiry)) {
+          familyPasswordTickets.remove(ticket);
+          familyPasswordTicketPhones.remove(ticket);
+
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Ticket expired. Please verify OTP again.',
+          });
+        }
+
+        if (ticketPhone != phone) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Ticket does not match this phone number.',
+          });
+        }
+
+        final homeId = database.getPendingFamilyHomeIdByPhone(phone);
+
+        if (homeId == null) {
+          return jsonResponse(409, {
+            'success': false,
+            'message': 'Pending family invitation not found.',
+          });
+        }
+
+        if (password.length < 8 ||
+            !RegExp(r'[A-Z]').hasMatch(password) ||
+            !RegExp(r'[a-z]').hasMatch(password) ||
+            !RegExp(r'[0-9]').hasMatch(password) ||
+            !RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
+          return jsonResponse(400, {
+            'success': false,
+            'message':
+                'Password must contain at least 8 characters, uppercase, lowercase, number and special character.',
+          });
+        }
+
+        final name = database.getFamilyNameByPhone(phone) ?? '';
+
+        final passwordHash = BCrypt.hashpw(
+          password,
+          BCrypt.gensalt(),
+        );
+
+        database.saveUserCredentials(
+          phone,
+          name,
+          passwordHash,
+        );
+
+        final activated = database.activatePhoneFamilyMember(phone);
+
+        if (!activated) {
+          return jsonResponse(409, {
+            'success': false,
+            'message': 'Could not activate family account.',
+          });
+        }
+
+        familyPasswordTickets.remove(ticket);
+        familyPasswordTicketPhones.remove(ticket);
+
+        final token = createLoginSession(
+          identity: phone,
+          homeId: homeId,
+          role: 'FAMILY',
+          method: 'phone',
+        );
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': 'Family password set successfully.',
+          'name': name,
+          'phone': phone,
+          'homeId': homeId,
+          'role': 'FAMILY',
+          'token': token,
+        });
+      }
+
+      // ======================================
+      // FAMILY PASSWORD LOGIN
+      // ======================================
+
+      if (method == 'POST' && path == 'family-password-login') {
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['phone'] is! String ||
+            data['password'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Phone and password are required.',
+          });
+        }
+
+        final phone = (data['phone'] as String).trim();
+        final password = data['password'] as String;
+
+        final homeId = database.getFamilyHomeIdByPhone(phone);
+
+        if (homeId == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Active family account not found.',
+          });
+        }
+
+        final credentials = database.getUserCredentials(phone);
+
+        if (credentials == null ||
+            !BCrypt.checkpw(password, credentials['passwordHash']!)) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Invalid phone number or password.',
+          });
+        }
+
+        final token = createLoginSession(
+          identity: phone,
+          homeId: homeId,
+          role: 'FAMILY',
+          method: 'phone',
+        );
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': 'Family login successful.',
+          'name': credentials['name'],
+          'phone': phone,
+          'homeId': homeId,
+          'role': 'FAMILY',
+          'token': token,
+        });
+      }
       // ======================================
       // EMAIL REGISTRATION / LOGIN
       // ======================================
@@ -547,11 +775,11 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
-        final pending = createOtp(
-          email,
-          action,
-        );
-
+      final pending = createOtp(
+  email,
+  action,
+  '',
+);
         final otpKey = '$action:$email';
 
         try {
@@ -625,6 +853,35 @@ bool canManageDevices(LoginSession session) {
             path == 'verify-email-register'
                 ? 'register'
                 : 'login';
+                if (action == 'register') {
+  final name = data['name'];
+  final password = data['password'];
+
+  if (name is! String || name.trim().length < 2) {
+    return jsonResponse(400, {
+      'success': false,
+      'message': 'Valid full name is required.',
+    });
+  }
+
+  if (password is! String || password.length < 8) {
+    return jsonResponse(400, {
+      'success': false,
+      'message': 'Password must be at least 8 characters.',
+    });
+  }
+
+  if (!RegExp(r'[A-Z]').hasMatch(password) ||
+      !RegExp(r'[a-z]').hasMatch(password) ||
+      !RegExp(r'[0-9]').hasMatch(password) ||
+      !RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
+    return jsonResponse(400, {
+      'success': false,
+      'message':
+          'Password must contain uppercase, lowercase, number and special character.',
+    });
+  }
+}
 
         final otpKey = '$action:$email';
         final pending = emailOtps[otpKey];
@@ -669,12 +926,28 @@ bool canManageDevices(LoginSession session) {
             });
           }
 
-          homeId = generateHomeId();
+         homeId = generateHomeId();
 
-          database.registerEmailOwner(
-            email,
-            homeId,
-          );
+final name = (data['name'] as String).trim();
+final password = data['password'] as String;
+
+// Password ko securely hash karna
+final passwordHash = BCrypt.hashpw(
+  password,
+  BCrypt.gensalt(),
+);
+
+// User details database mein save karna
+database.registerEmailOwner(
+  email,
+  homeId,
+);
+
+database.saveUserCredentials(
+  email,
+  name,
+  passwordHash,
+);
         }
 
         final masterRegistered =
@@ -713,6 +986,7 @@ bool canManageDevices(LoginSession session) {
           'homeId': homeId,
           'email': email,
           'role': 'MASTER',
+          'name': database.getUserCredentials(email)?['name'] ?? '',
           'token': token,
           'expiresIn': 86400,
         });
@@ -806,6 +1080,79 @@ bool canManageDevices(LoginSession session) {
           'message':
               'Family invitation created successfully',
           'familyEmail': familyEmail,
+          'homeId': session.homeId,
+          'role': 'FAMILY',
+          'status': 'PENDING',
+        });
+      }
+            // ======================================
+      // PHONE OWNER ADDS FAMILY MEMBER
+      // ======================================
+
+      if (method == 'POST' &&
+          path == 'add-phone-family') {
+        final session = getLoginSession(request);
+
+        if (session == null) {
+          return jsonResponse(401, {
+            'success': false,
+            'message': 'Please login first',
+          });
+        }
+
+        final isPhoneOwner =
+            session.method == 'phone' &&
+            session.role == 'PHONE_OWNER' &&
+            database.getHomeIdByPhone(session.identity) ==
+                session.homeId;
+
+        if (!isPhoneOwner) {
+          return jsonResponse(403, {
+            'success': false,
+            'message': 'Only home owner can add family members',
+          });
+        }
+
+        final data = await readJson(request);
+
+        if (data == null ||
+            data['name'] is! String ||
+            data['phone'] is! String) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Name and phone are required',
+          });
+        }
+
+        final name = (data['name'] as String).trim();
+        final memberPhone = (data['phone'] as String).trim();
+
+        if (name.length < 2 || !validPhone(memberPhone)) {
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'Enter valid name and 10-digit phone',
+          });
+        }
+
+        final added = database.addPhoneFamilyMember(
+          session.identity,
+          name,
+          memberPhone,
+        );
+
+        if (!added) {
+          return jsonResponse(409, {
+            'success': false,
+            'message':
+                'Member could not be added. Phone may already be registered or invited.',
+          });
+        }
+
+        return jsonResponse(200, {
+          'success': true,
+          'message': 'Family member added successfully',
+          'name': name,
+          'phone': memberPhone,
           'homeId': session.homeId,
           'role': 'FAMILY',
           'status': 'PENDING',
@@ -1071,7 +1418,7 @@ bool canManageDevices(LoginSession session) {
           });
         }
 
-       if (!canManageDevices(session)) {
+      if (!canViewDevices(session)) {
           return jsonResponse(403, {
             'success': false,
             'message':
