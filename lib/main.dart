@@ -26,7 +26,6 @@ const String _envBaseUrl = String.fromEnvironment(
 String get baseUrl {
   return _envBaseUrl;
 }
-const String familyBackendUrl = 'http://127.0.0.1:8081';
 
 // Stores phone-user details and their devices in the app's private folder.
 class UserJsonStorage {
@@ -100,6 +99,10 @@ class UserJsonStorage {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+  ]);
 
   if (Platform.isAndroid) {
     await MediaStore.ensureInitialized();
@@ -196,7 +199,9 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final nameController = TextEditingController();
   final passwordController = TextEditingController();
-final confirmPasswordController = TextEditingController();
+  final confirmPasswordController = TextEditingController();
+  bool obscurePassword = true;
+  bool obscureConfirmPassword = true;
   final emailController = TextEditingController();
   final phoneController = TextEditingController();
   final otpController = TextEditingController();
@@ -558,11 +563,13 @@ final name = responseName.isNotEmpty
   InputDecoration inputDecoration({
     required String hint,
     required IconData icon,
+    Widget? suffixIcon,
   }) {
     return InputDecoration(
       hintText: hint,
       hintStyle: const TextStyle(color: Color(0xFF9698BD)),
       prefixIcon: Icon(icon, color: const Color(0xFFD0D2F4)),
+      suffixIcon: suffixIcon,
       filled: true,
       fillColor: const Color(0x5919183C),
       contentPadding: const EdgeInsets.symmetric(
@@ -725,11 +732,20 @@ if (isRegistering)
   TextField(
     controller: passwordController,
     enabled: !otpRequested && !isLoading,
-    obscureText: true,
+    obscureText: obscurePassword,
     style: const TextStyle(color: Colors.white),
     decoration: inputDecoration(
       hint: 'Create Password',
       icon: Icons.lock_outline,
+      suffixIcon: IconButton(
+        icon: Icon(
+          obscurePassword ? Icons.visibility_off : Icons.visibility,
+          color: const Color(0xFFD0D2F4),
+        ),
+        onPressed: () {
+          setState(() => obscurePassword = !obscurePassword);
+        },
+      ),
     ),
   ),
 if (isRegistering)
@@ -738,11 +754,20 @@ if (isRegistering)
   TextField(
     controller: confirmPasswordController,
     enabled: !otpRequested && !isLoading,
-    obscureText: true,
+    obscureText: obscureConfirmPassword,
     style: const TextStyle(color: Colors.white),
     decoration: inputDecoration(
       hint: 'Confirm Password',
       icon: Icons.lock_outline,
+      suffixIcon: IconButton(
+        icon: Icon(
+          obscureConfirmPassword ? Icons.visibility_off : Icons.visibility,
+          color: const Color(0xFFD0D2F4),
+        ),
+        onPressed: () {
+          setState(() => obscureConfirmPassword = !obscureConfirmPassword);
+        },
+      ),
     ),
   ),
 if (isRegistering)
@@ -963,206 +988,74 @@ class FamilyAccessPage extends StatefulWidget {
 
 class _FamilyAccessPageState extends State<FamilyAccessPage> {
   final phoneController = TextEditingController();
-  final otpController = TextEditingController();
   final passwordController = TextEditingController();
-  final confirmPasswordController = TextEditingController();
 
-  bool isFirstTime = true;
   bool isLoading = false;
-  bool otpSent = false;
-
-  String? passwordTicket;
+  bool obscurePassword = true;
 
   @override
   void dispose() {
     phoneController.dispose();
-    otpController.dispose();
     passwordController.dispose();
-    confirmPasswordController.dispose();
     super.dispose();
   }
 
   void showMessage(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
-  }
-
-  Future<Map<String, dynamic>?> postRequest(
-    String endpoint,
-    Map<String, dynamic> body,
-  ) async {
-    final response = await http.post(
-      Uri.parse('$familyBackendUrl/$endpoint'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
-    ).timeout(const Duration(seconds: 20));
-
-    final decoded = jsonDecode(response.body);
-
-    if (decoded is! Map) {
-      showMessage('Invalid server response.');
-      return null;
-    }
-
-    final data = Map<String, dynamic>.from(decoded);
-
-    if (response.statusCode != 200 ||
-        data['success'] != true) {
-      showMessage(
-        data['message']?.toString() ?? 'Request failed.',
-      );
-      return null;
-    }
-
-    return data;
-  }
-
-  Future<void> sendFamilyOtp() async {
-    final phone = phoneController.text.trim();
-
-    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
-      showMessage('Enter valid 10-digit phone number.');
-      return;
-    }
-
-    setState(() => isLoading = true);
-
-    try {
-      final data = await postRequest(
-        'family-send-otp',
-        {'phone': phone},
-      );
-
-      if (!mounted) return;
-
-      if (data != null) {
-        setState(() => otpSent = true);
-        showMessage(
-          'OTP requested. Check backend terminal for demo OTP.',
-        );
-      }
-    } catch (e) {
-      showMessage('Cannot connect to backend.');
-      debugPrint('Family OTP error: $e');
-    } finally {
-      if (mounted) setState(() => isLoading = false);
-    }
-  }
-
-  Future<void> verifyFamilyOtp() async {
-    final phone = phoneController.text.trim();
-    final otp = otpController.text.trim();
-
-    if (otp.length != 6) {
-      showMessage('Enter valid 6-digit OTP.');
-      return;
-    }
-
-    setState(() => isLoading = true);
-
-    try {
-      final data = await postRequest(
-        'verify-family',
-        {
-          'phone': phone,
-          'otp': otp,
-        },
-      );
-
-      if (!mounted) return;
-
-      if (data != null) {
-        setState(() {
-          passwordTicket = data['ticket']?.toString();
-        });
-
-        if (passwordTicket != null) {
-          showMessage('OTP verified. Now create password.');
-        }
-      }
-    } catch (e) {
-      showMessage('Cannot connect to backend.');
-      debugPrint('Family verify error: $e');
-    } finally {
-      if (mounted) setState(() => isLoading = false);
-    }
-  }
-
-  Future<void> setFamilyPassword() async {
-    final phone = phoneController.text.trim();
-    final password = passwordController.text;
-    final confirm = confirmPasswordController.text;
-
-    if (password != confirm) {
-      showMessage('Passwords do not match.');
-      return;
-    }
-
-    if (password.length < 8 ||
-        !RegExp(r'[A-Z]').hasMatch(password) ||
-        !RegExp(r'[a-z]').hasMatch(password) ||
-        !RegExp(r'[0-9]').hasMatch(password) ||
-        !RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
-      showMessage(
-        'Password needs 8 characters, uppercase, lowercase, number and special character.',
-      );
-      return;
-    }
-
-    setState(() => isLoading = true);
-
-    try {
-      final data = await postRequest(
-        'family-set-password',
-        {
-          'phone': phone,
-          'ticket': passwordTicket,
-          'password': password,
-        },
-      );
-
-      if (!mounted) return;
-
-      if (data != null) {
-        await openFamilyHome(data);
-      }
-    } catch (e) {
-      showMessage('Cannot connect to backend.');
-      debugPrint('Family password setup error: $e');
-    } finally {
-      if (mounted) setState(() => isLoading = false);
-    }
+    if (!mounted) return;
+    TopToast.showMessage(context, message);
   }
 
   Future<void> familyPasswordLogin() async {
     final phone = phoneController.text.trim();
     final password = passwordController.text;
 
-    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone) ||
-        password.isEmpty) {
-      showMessage('Enter phone number and password.');
+    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
+      showMessage('Enter a valid 10-digit phone number.');
+      return;
+    }
+
+    if (password.isEmpty) {
+      showMessage('Enter your password.');
       return;
     }
 
     setState(() => isLoading = true);
 
     try {
-      final data = await postRequest(
-        'family-password-login',
-        {
-          'phone': phone,
-          'password': password,
-        },
-      );
+      final e164Phone = '+91$phone';
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/family/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'phoneNumber': e164Phone,
+              'password': password,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
 
       if (!mounted) return;
 
-      if (data != null) {
-        await openFamilyHome(data);
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) {
+        showMessage('Invalid server response.');
+        return;
       }
+
+      final data = Map<String, dynamic>.from(decoded);
+
+      if (response.statusCode == 200 && data['success'] == true) {
+        await openFamilyHome(data);
+        return;
+      }
+
+      showMessage(
+        data['detail']?.toString() ??
+            data['message']?.toString() ??
+            'Login failed.',
+      );
     } catch (e) {
-      showMessage('Cannot connect to backend.');
+      showMessage('Cannot connect to server.');
       debugPrint('Family login error: $e');
     } finally {
       if (mounted) setState(() => isLoading = false);
@@ -1170,10 +1063,11 @@ class _FamilyAccessPageState extends State<FamilyAccessPage> {
   }
 
   Future<void> openFamilyHome(Map<String, dynamic> data) async {
-    final token = data['token']?.toString() ?? '';
+    final token = (data['access_token'] ?? data['token'])?.toString() ?? '';
     final homeId = data['homeId']?.toString() ?? '';
-    final phone = data['phone']?.toString() ??
-        phoneController.text.trim();
+    final phone = data['phoneNumber']?.toString() ??
+        data['phone']?.toString() ??
+        '+91${phoneController.text.trim()}';
     final name = data['name']?.toString() ?? '';
 
     if (token.isEmpty || homeId.isEmpty) {
@@ -1216,7 +1110,7 @@ class _FamilyAccessPageState extends State<FamilyAccessPage> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF10102D),
         foregroundColor: Colors.white,
-        title: const Text('Family Member Access'),
+        title: const Text('Family Member Login'),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -1231,24 +1125,28 @@ class _FamilyAccessPageState extends State<FamilyAccessPage> {
                 color: Color(0xFFAA85FF),
               ),
               const SizedBox(height: 20),
-              Text(
-                isFirstTime
-                    ? 'First Time Family Setup'
-                    : 'Family Member Login',
+              const Text(
+                'Family Member Login',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Colors.white,
                   fontSize: 23,
                   fontWeight: FontWeight.bold,
                 ),
               ),
+              const SizedBox(height: 8),
+              const Text(
+                'Sign in using the phone number and password added by your home owner.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Color(0xFFC7C9E8),
+                  fontSize: 13,
+                ),
+              ),
               const SizedBox(height: 25),
-
               TextField(
                 controller: phoneController,
-                enabled: !isLoading &&
-                    (passwordTicket == null) &&
-                    (!otpSent || !isFirstTime),
+                enabled: !isLoading,
                 keyboardType: TextInputType.phone,
                 inputFormatters: [
                   FilteringTextInputFormatter.digitsOnly,
@@ -1267,109 +1165,42 @@ class _FamilyAccessPageState extends State<FamilyAccessPage> {
                   ),
                 ),
               ),
-
               const SizedBox(height: 18),
-
-              if (isFirstTime && otpSent && passwordTicket == null)
-                TextField(
-                  controller: otpController,
-                  enabled: !isLoading,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(6),
-                  ],
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'Enter 6-digit OTP',
-                    labelStyle: TextStyle(color: Colors.white70),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.white38),
+              TextField(
+                controller: passwordController,
+                enabled: !isLoading,
+                obscureText: obscurePassword,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  labelStyle: const TextStyle(color: Colors.white70),
+                  enabledBorder: const OutlineInputBorder(
+                    borderSide: BorderSide(color: Colors.white38),
+                  ),
+                  focusedBorder: const OutlineInputBorder(
+                    borderSide: BorderSide(color: Colors.white),
+                  ),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscurePassword ? Icons.visibility_off : Icons.visibility,
+                      color: Colors.white70,
                     ),
+                    onPressed: () {
+                      setState(() => obscurePassword = !obscurePassword);
+                    },
                   ),
                 ),
-
-              if (passwordTicket != null || !isFirstTime) ...[
-                TextField(
-                  controller: passwordController,
-                  enabled: !isLoading,
-                  obscureText: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'Password',
-                    labelStyle: TextStyle(color: Colors.white70),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.white38),
-                    ),
-                  ),
-                ),
-                if (passwordTicket != null) ...[
-                  const SizedBox(height: 18),
-                  TextField(
-                    controller: confirmPasswordController,
-                    enabled: !isLoading,
-                    obscureText: true,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      labelText: 'Confirm Password',
-                      labelStyle: TextStyle(color: Colors.white70),
-                      enabledBorder: OutlineInputBorder(
-                        borderSide: BorderSide(color: Colors.white38),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-
-              const SizedBox(height: 25),
-
-              ElevatedButton(
-                onPressed: isLoading
-                    ? null
-                    : !isFirstTime
-                        ? familyPasswordLogin
-                        : passwordTicket != null
-                            ? setFamilyPassword
-                            : otpSent
-                                ? verifyFamilyOtp
-                                : sendFamilyOtp,
-                child: isLoading
-                    ? const CircularProgressIndicator()
-                    : Text(
-                        !isFirstTime
-                            ? 'Login'
-                            : passwordTicket != null
-                                ? 'Set Password'
-                                : otpSent
-                                    ? 'Verify OTP'
-                                    : 'Send OTP',
-                      ),
               ),
-
-              const SizedBox(height: 15),
-
-              TextButton(
-                onPressed: isLoading
-                    ? null
-                    : () {
-                        setState(() {
-                          isFirstTime = !isFirstTime;
-                          otpSent = false;
-                          passwordTicket = null;
-                          otpController.clear();
-                          passwordController.clear();
-                          confirmPasswordController.clear();
-                        });
-                      },
-                child: Text(
-                  isFirstTime
-                      ? 'Already have a family password? Login'
-                      : 'First time? Verify OTP and set password',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Color(0xFFAA85FF),
-                  ),
-                ),
+              const SizedBox(height: 25),
+              ElevatedButton(
+                onPressed: isLoading ? null : familyPasswordLogin,
+                child: isLoading
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Login'),
               ),
             ],
           ),
@@ -1494,22 +1325,41 @@ class _HomeScreenState extends State<HomeScreen> {
   final List<Map<String, String>> devices = [];
   Timer? deviceSyncTimer;
 
-  @override
- @override
-void initState() {
-  super.initState();
+  late String _homeId;
+  late String _token;
+  late String _role;
+  late String _name;
+  bool _canManageDevices = false;
+  bool _isSwitchingHome = false;
+  List<Map<String, dynamic>> _availableHomes = [];
 
-  _loadDevices();
-
-  if (canUseDeviceBackend) {
-    deviceSyncTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (timer) {
-        _fetchDevicesFromBackend(showErrors: false);
-      },
-    );
+  bool get canManageDevicesInHome {
+    final role = _role.toUpperCase();
+    return role == 'PHONE_OWNER' || role == 'MASTER' || _canManageDevices;
   }
-}
+
+  @override
+  void initState() {
+    super.initState();
+    _homeId = widget.homeId;
+    _token = widget.token;
+    _role = widget.role;
+    _name = widget.name;
+    _canManageDevices = _role.toUpperCase() == 'PHONE_OWNER' ||
+        _role.toUpperCase() == 'MASTER';
+
+    _loadDevices();
+
+    if (canUseDeviceBackend) {
+      _fetchAvailableHomes();
+      deviceSyncTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (timer) {
+          _fetchDevicesFromBackend(showErrors: false);
+        },
+      );
+    }
+  }
   bool isLoadingDevices = false;
   final Map<String, DateTime> _lastLocalDeviceUpdate = {};
 
@@ -1523,13 +1373,109 @@ void initState() {
   // Current backend device APIs are enabled only for Email MASTER accounts.
  // Email MASTER and Phone OWNER both can use device backend.
 bool get canUseDeviceBackend {
-  final role = widget.role.toUpperCase();
+  final role = _role.toUpperCase();
 
   return (widget.method == OtpMethod.phone &&
-          role == 'PHONE_OWNER') ||
+          (role == 'PHONE_OWNER' || role == 'FAMILY')) ||
       (widget.method == OtpMethod.email &&
           role == 'MASTER');
 }
+
+  Future<void> _fetchAvailableHomes() async {
+    if (_token.isEmpty || widget.method != OtpMethod.phone) return;
+    try {
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/api/v1/auth/homes'),
+            headers: {
+              'Authorization': 'Bearer $_token',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['homes'] is List) {
+          final parsed = (data['homes'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          final liveCanManage = data['canManageDevices'] == true;
+          final liveRole = data['currentRole']?.toString() ?? _role;
+          setState(() {
+            _availableHomes = parsed;
+            _canManageDevices = liveCanManage;
+            _role = liveRole;
+          });
+        }
+      } else if (response.statusCode == 401) {
+        // Family member was removed from this home
+        _showMessage('Your access to this home was removed.');
+        await _logout();
+      }
+    } catch (e) {
+      debugPrint('Fetch homes error: $e');
+    }
+  }
+
+  Future<void> _switchHome(String targetHomeId) async {
+    if (_isSwitchingHome || targetHomeId == _homeId) return;
+    setState(() => _isSwitchingHome = true);
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/auth/switch-home'),
+            headers: {
+              'Authorization': 'Bearer $_token',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'homeId': targetHomeId}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final newToken = (data['access_token'] ?? data['token'])?.toString() ?? '';
+        final newHomeId = data['homeId']?.toString() ?? targetHomeId;
+        final newRole = data['role']?.toString() ?? 'FAMILY';
+        final newName = data['name']?.toString() ?? _name;
+        final newCanManage = data['canManageDevices'] == true;
+
+        if (newToken.isEmpty) {
+          _showMessage('Failed to switch home.');
+          return;
+        }
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('auth_token', newToken);
+        await prefs.setString('auth_home_id', newHomeId);
+        await prefs.setString('auth_role', newRole);
+        await prefs.setString('auth_name', newName);
+        await prefs.setBool('auth_can_manage_devices', newCanManage);
+
+        setState(() {
+          _token = newToken;
+          _homeId = newHomeId;
+          _role = newRole;
+          _name = newName;
+          _canManageDevices = newCanManage;
+          devices.clear();
+        });
+
+        await _fetchAvailableHomes();
+        await _fetchDevicesFromBackend();
+        _showMessage('Switched to ${data['label'] ?? newHomeId}');
+      } else {
+        _showMessage('Could not switch to the selected home.');
+      }
+    } catch (e) {
+      debugPrint('Switch home error: $e');
+      _showMessage('Unable to connect to server.');
+    } finally {
+      if (mounted) setState(() => _isSwitchingHome = false);
+    }
+  }
 
   Map<String, String> _deviceFromBackend(Map<String, dynamic> item) {
     final name = (item['name'] ?? item['device_name'] ?? '').toString();
@@ -1845,10 +1791,14 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
   }
 
   Future<void> openConfigurePage() async {
+    if (!canManageDevicesInHome) {
+      _showMessage('Only the home admin or an approved member can add devices.');
+      return;
+    }
     final device = await Navigator.of(context).push<Map<String, String>>(
       MaterialPageRoute(
         builder: (_) => ConfigurePage(
-          token: widget.token,
+          token: _token,
           baseUrl: baseUrl,
           existingDevices: devices,
         ),
@@ -1882,7 +1832,7 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
         final response = await http.post(
           Uri.parse('$baseUrl/devices'),
           headers: {
-            'Authorization': 'Bearer ${widget.token}',
+            'Authorization': 'Bearer $_token',
             'Content-Type': 'application/json',
           },
           body: jsonEncode(postBody),
@@ -2097,13 +2047,16 @@ Future<void> _saveDevices({bool exportToPublicStorage = false}) async {
   Navigator.of(context).push(
     MaterialPageRoute(
       builder: (_) => ProfilePage(
-        name: widget.name,
+        name: _name,
         identity: widget.identity,
-        homeId: widget.homeId,
+        homeId: _homeId,
         method: widget.method,
-        role: widget.role,
-token: widget.token,
-onLogout: _logout,
+        role: _role,
+        token: _token,
+        canManageDevices: canManageDevicesInHome,
+        availableHomes: _availableHomes,
+        onSwitchHome: _switchHome,
+        onLogout: _logout,
       ),
     ),
   );
@@ -2183,15 +2136,76 @@ IconButton(
                 ),
               ),
               const SizedBox(height: 8),
-              Text(
-                'Home ID: ${widget.homeId}',
-                style: TextStyle(
-                  color: isDark
-                      ? const Color(0xFFC7C9E8)
-                      : const Color(0xFF64748B),
-                  fontSize: 14,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Home ID: $_homeId',
+                      style: TextStyle(
+                        color: isDark
+                            ? const Color(0xFFC7C9E8)
+                            : const Color(0xFF64748B),
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF6D4AFF).withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      _role.toUpperCase() == 'FAMILY'
+                          ? (canManageDevicesInHome ? 'FAMILY â€¢ APPROVED' : 'FAMILY')
+                          : 'ADMIN',
+                      style: const TextStyle(
+                        color: Color(0xFF8B80F9),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
+              if (_availableHomes.length > 1) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF17143D) : Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF6D4AFF).withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      isExpanded: true,
+                      value: _availableHomes.any((h) => h['homeId'] == _homeId)
+                          ? _homeId
+                          : _availableHomes.first['homeId']?.toString(),
+                      items: _availableHomes.map((home) {
+                        final hId = home['homeId']?.toString() ?? '';
+                        final hLabel = home['label']?.toString() ?? hId;
+                        final hRole = (home['role']?.toString() ?? 'FAMILY').toUpperCase() ==
+                                'PHONE_OWNER'
+                            ? 'Admin'
+                            : 'Family';
+                        return DropdownMenuItem<String>(
+                          value: hId,
+                          child: Text('$hLabel ($hRole)'),
+                        );
+                      }).toList(),
+                      onChanged: _isSwitchingHome
+                          ? null
+                          : (value) {
+                              if (value != null) _switchHome(value);
+                            },
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 24),
               Row(
                 children: [
@@ -2205,17 +2219,18 @@ IconButton(
                       ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Configure device',
-                    onPressed: openConfigurePage,
-                    icon: Icon(
-                      Icons.add_circle_outline,
-                      color: isDark
-                          ? const Color(0xFFC4B5FD)
-                          : const Color(0xFF6D4AFF),
-                      size: 30,
+                  if (canManageDevicesInHome)
+                    IconButton(
+                      tooltip: 'Configure device',
+                      onPressed: openConfigurePage,
+                      icon: Icon(
+                        Icons.add_circle_outline,
+                        color: isDark
+                            ? const Color(0xFFC4B5FD)
+                            : const Color(0xFF6D4AFF),
+                        size: 30,
+                      ),
                     ),
-                  ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -2311,6 +2326,8 @@ IconButton(
                                     builder: (_) => DeviceDetailsPage(
                                       device:
                                           Map<String, String>.from(device),
+                                      token: _token,
+                                      canManageDevices: canManageDevicesInHome,
                                       fetchDeviceFromBackend:
                                           _fetchSingleDeviceFromBackend,
                                       onDeviceUpdated:
@@ -2507,47 +2524,49 @@ IconButton(
                           },
                         ),
                 ),
-              const SizedBox(height: 16),
-              AnimatedPressable(
-                onTap: openConfigurePage,
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 17),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF6D4AFF),
-                    borderRadius: BorderRadius.circular(18),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x336D4AFF),
-                        blurRadius: 10,
-                        offset: Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.settings, color: Colors.white),
-                      SizedBox(width: 8),
-                      Text(
-                        'Configure Device',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
+              if (canManageDevicesInHome) ...[
+                const SizedBox(height: 16),
+                AnimatedPressable(
+                  onTap: openConfigurePage,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 17),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF6D4AFF),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x336D4AFF),
+                          blurRadius: 10,
+                          offset: Offset(0, 4),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.settings, color: Colors.white),
+                        SizedBox(width: 8),
+                        Text(
+                          'Configure Device',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
       ),
     );
   }
-   @override
+  @override
   void dispose() {
     deviceSyncTimer?.cancel();
     super.dispose();
@@ -2562,6 +2581,9 @@ class ProfilePage extends StatelessWidget {
   final String token;
   final OtpMethod method;
   final String role;
+  final bool canManageDevices;
+  final List<Map<String, dynamic>> availableHomes;
+  final Future<void> Function(String homeId)? onSwitchHome;
   final VoidCallback onLogout;
 
   const ProfilePage({
@@ -2572,6 +2594,9 @@ class ProfilePage extends StatelessWidget {
     required this.token,
     required this.method,
     required this.role,
+    this.canManageDevices = false,
+    this.availableHomes = const [],
+    this.onSwitchHome,
     required this.onLogout,
   });
 
@@ -2664,10 +2689,66 @@ class ProfilePage extends StatelessWidget {
                         textColor,
                         secondaryColor,
                       ),
+                      const Divider(height: 28),
+                      _profileDetail(
+                        'Device Pairing',
+                        canManageDevices ? 'Allowed' : 'View & Control Only',
+                        textColor,
+                        secondaryColor,
+                      ),
                     ],
                   ),
                 ),
               ),
+              if (availableHomes.length > 1 && onSwitchHome != null) ...[
+                const SizedBox(height: 16),
+                Card(
+                  color: isDark ? const Color(0xFF221F4B) : Colors.white,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Switch Home',
+                          style: TextStyle(
+                            color: textColor,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ...availableHomes.map((h) {
+                          final hId = h['homeId']?.toString() ?? '';
+                          final hLabel = h['label']?.toString() ?? hId;
+                          final hRole = (h['role']?.toString() ?? 'FAMILY').toUpperCase() ==
+                                  'PHONE_OWNER'
+                              ? 'Admin'
+                              : 'Family';
+                          final selected = hId == homeId;
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              selected ? Icons.home : Icons.home_outlined,
+                              color: selected ? const Color(0xFF6D4AFF) : secondaryColor,
+                            ),
+                            title: Text(hLabel, style: TextStyle(color: textColor)),
+                            subtitle: Text('$hId â€¢ $hRole', style: TextStyle(color: secondaryColor)),
+                            trailing: selected ? const Icon(Icons.check, color: Color(0xFF6D4AFF)) : null,
+                            onTap: selected
+                                ? null
+                                : () async {
+                                    Navigator.pop(context);
+                                    await onSwitchHome!(hId);
+                                  },
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+          const SizedBox(height: 16),
           if (role == 'PHONE_OWNER') ...[
   SizedBox(
     width: double.infinity,
@@ -2681,7 +2762,7 @@ class ProfilePage extends StatelessWidget {
         );
       },
       icon: const Icon(Icons.person_add),
-      label: const Text('Add Member'),
+      label: const Text('Manage Family Members'),
     ),
   ),
   const SizedBox(height: 16),
@@ -2756,82 +2837,357 @@ class AddMemberPage extends StatefulWidget {
 class _AddMemberPageState extends State<AddMemberPage> {
   final nameController = TextEditingController();
   final phoneController = TextEditingController();
+  final passwordController = TextEditingController();
+  final confirmPasswordController = TextEditingController();
+  final otpController = TextEditingController();
 
   bool isLoading = false;
+  bool isLoadingMembers = false;
+  bool otpSent = false;
+  bool obscurePassword = true;
+  bool obscureConfirmPassword = true;
+  String? pendingTransactionId;
+  String? adminPhoneDisplay;
+  List<Map<String, dynamic>> members = [];
 
-  Future<void> addMember() async {
-    if (isLoading) return;
+  @override
+  void initState() {
+    super.initState();
+    fetchMembers();
+  }
 
+  String _errorMessage(http.Response response, String fallback) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final msg = decoded['detail'] ?? decoded['message'];
+        if (msg is String && msg.trim().isNotEmpty) return msg.trim();
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  void _showMsg(String message) {
+    if (!mounted) return;
+    TopToast.showMessage(context, message);
+  }
+
+  Future<void> fetchMembers() async {
+    setState(() => isLoadingMembers = true);
+    try {
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/api/v1/family/members'),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['members'] is List) {
+          setState(() {
+            members = (data['members'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('Fetch family members error: $e');
+    } finally {
+      if (mounted) setState(() => isLoadingMembers = false);
+    }
+  }
+
+  bool _validateMemberInputs() {
     final name = nameController.text.trim();
     final phone = phoneController.text.trim();
+    final password = passwordController.text;
+    final confirm = confirmPasswordController.text;
 
     if (name.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a valid name')),
+      _showMsg('Enter a valid name (at least 2 characters).');
+      return false;
+    }
+    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
+      _showMsg('Enter a valid 10-digit member phone number.');
+      return false;
+    }
+    if (password.length < 8 ||
+        !RegExp(r'[A-Z]').hasMatch(password) ||
+        !RegExp(r'[a-z]').hasMatch(password) ||
+        !RegExp(r'[0-9]').hasMatch(password) ||
+        !RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
+      _showMsg(
+        'Password needs 8+ chars, uppercase, lowercase, number, and special char.',
       );
+      return false;
+    }
+    if (password != confirm) {
+      _showMsg('Passwords do not match.');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> requestAdminOtp() async {
+    if (isLoading) return;
+    if (!_validateMemberInputs()) return;
+
+    setState(() => isLoading = true);
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/family/members/request-otp'),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 25));
+
+      if (!mounted) return;
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final txId = data['transactionId']?.toString();
+        if (data['success'] == true && txId != null && txId.isNotEmpty) {
+          setState(() {
+            otpSent = true;
+            pendingTransactionId = txId;
+            adminPhoneDisplay = data['adminPhoneNumber']?.toString();
+            otpController.clear();
+          });
+          _showMsg(
+            'Verification OTP sent to your admin phone'
+            '${adminPhoneDisplay != null ? ' ($adminPhoneDisplay)' : ''}.',
+          );
+          return;
+        }
+      }
+
+      _showMsg(_errorMessage(response, 'Failed to send admin OTP.'));
+    } catch (error) {
+      _showMsg('Unable to connect to server.');
+      debugPrint('Request admin OTP error: $error');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> verifyAndAddMember() async {
+    if (isLoading) return;
+    if (!_validateMemberInputs()) return;
+
+    final otp = otpController.text.trim();
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(otp)) {
+      _showMsg('Enter the valid 6-digit OTP sent to your phone.');
       return;
     }
-
-    if (!RegExp(r'^[0-9]{10}$').hasMatch(phone)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter a valid 10-digit phone number'),
-        ),
-      );
+    if (pendingTransactionId == null || pendingTransactionId!.isEmpty) {
+      _showMsg('Please request an admin OTP first.');
       return;
     }
 
     setState(() => isLoading = true);
-
     try {
-      final response = await http.post(
-       Uri.parse('$familyBackendUrl/add-phone-family'),
-        headers: {
-          'Authorization': 'Bearer ${widget.token}',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          'name': name,
-          'phone': phone,
-        }),
-      ).timeout(const Duration(seconds: 20));
-print('ADD MEMBER STATUS: ${response.statusCode}');
-print('ADD MEMBER RESPONSE: ${response.body}');
-      final data = jsonDecode(response.body);
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/family/members'),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'name': nameController.text.trim(),
+              'phoneNumber': '+91${phoneController.text.trim()}',
+              'password': passwordController.text,
+              'otpCode': otp,
+              'transactionId': pendingTransactionId,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            data['message']?.toString() ?? 'Something went wrong',
-          ),
-        ),
-      );
-
-      if (response.statusCode == 200 &&
-          data['success'] == true) {
-        Navigator.pop(context);
+      if ((response.statusCode == 200 || response.statusCode == 201)) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['success'] == true) {
+          _showMsg(data['message']?.toString() ?? 'Family member added.');
+          nameController.clear();
+          phoneController.clear();
+          passwordController.clear();
+          confirmPasswordController.clear();
+          otpController.clear();
+          setState(() {
+            otpSent = false;
+            pendingTransactionId = null;
+          });
+          await fetchMembers();
+          return;
+        }
       }
+
+      _showMsg(_errorMessage(response, 'Failed to add family member.'));
     } catch (error) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Unable to connect to server'),
-        ),
-      );
+      _showMsg('Unable to connect to server.');
+      debugPrint('Add member error: $error');
     } finally {
-      if (mounted) {
-        setState(() => isLoading = false);
-      }
+      if (mounted) setState(() => isLoading = false);
     }
+  }
+
+  Future<void> removeMember(String phoneNumber) async {
+    try {
+      final encoded = Uri.encodeComponent(phoneNumber);
+      final response = await http
+          .delete(
+            Uri.parse('$baseUrl/api/v1/family/members/$encoded'),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        _showMsg('Family member removed.');
+        await fetchMembers();
+      } else {
+        _showMsg(_errorMessage(response, 'Failed to remove member.'));
+      }
+    } catch (e) {
+      _showMsg('Unable to connect to server.');
+    }
+  }
+
+  Future<void> _showResetPasswordDialog(String memberName, String phoneNumber) async {
+    final newPassCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    var hideNew = true;
+    var hideConfirm = true;
+    var saving = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: Text('Reset Password â€¢ $memberName'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: newPassCtrl,
+                    obscureText: hideNew,
+                    decoration: InputDecoration(
+                      labelText: 'New Password',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(hideNew ? Icons.visibility_off : Icons.visibility),
+                        onPressed: () => setDialogState(() => hideNew = !hideNew),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: confirmCtrl,
+                    obscureText: hideConfirm,
+                    decoration: InputDecoration(
+                      labelText: 'Confirm Password',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(hideConfirm ? Icons.visibility_off : Icons.visibility),
+                        onPressed: () => setDialogState(() => hideConfirm = !hideConfirm),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(dialogCtx),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final pw = newPassCtrl.text;
+                          final cf = confirmCtrl.text;
+                          if (pw.length < 8 ||
+                              !RegExp(r'[A-Z]').hasMatch(pw) ||
+                              !RegExp(r'[a-z]').hasMatch(pw) ||
+                              !RegExp(r'[0-9]').hasMatch(pw) ||
+                              !RegExp(r'[^A-Za-z0-9]').hasMatch(pw)) {
+                            _showMsg(
+                              'Password needs 8+ chars, uppercase, lowercase, number, and special char.',
+                            );
+                            return;
+                          }
+                          if (pw != cf) {
+                            _showMsg('Passwords do not match.');
+                            return;
+                          }
+                          setDialogState(() => saving = true);
+                          try {
+                            final encoded = Uri.encodeComponent(phoneNumber);
+                            final response = await http
+                                .patch(
+                                  Uri.parse('$baseUrl/api/v1/family/members/$encoded/reset-password'),
+                                  headers: {
+                                    'Authorization': 'Bearer ${widget.token}',
+                                    'Content-Type': 'application/json',
+                                  },
+                                  body: jsonEncode({'newPassword': pw}),
+                                )
+                                .timeout(const Duration(seconds: 20));
+                            if (!mounted) return;
+                            if (response.statusCode == 200) {
+                              Navigator.pop(dialogCtx);
+                              _showMsg('Password reset for $memberName.');
+                            } else {
+                              _showMsg(_errorMessage(response, 'Failed to reset password.'));
+                            }
+                          } catch (_) {
+                            _showMsg('Unable to connect to server.');
+                          } finally {
+                            if (dialogCtx.mounted) {
+                              setDialogState(() => saving = false);
+                            }
+                          }
+                        },
+                  child: saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    newPassCtrl.dispose();
+    confirmCtrl.dispose();
   }
 
   @override
   void dispose() {
     nameController.dispose();
     phoneController.dispose();
+    passwordController.dispose();
+    confirmPasswordController.dispose();
+    otpController.dispose();
     super.dispose();
   }
 
@@ -2839,45 +3195,243 @@ print('ADD MEMBER RESPONSE: ${response.body}');
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Add Family Member'),
+        title: const Text('Family Members'),
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              TextField(
-                controller: nameController,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Member Name',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.person),
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Add Family Member',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Verification OTP will be sent to your (admin) phone number. '
+                      'The family member can then log in with their phone and password.',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: nameController,
+                      enabled: !isLoading && !otpSent,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Member Name',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.person),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: phoneController,
+                      enabled: !isLoading && !otpSent,
+                      keyboardType: TextInputType.phone,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(10),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'Member Phone Number',
+                        prefixText: '+91 ',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.phone),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: passwordController,
+                      enabled: !isLoading && !otpSent,
+                      obscureText: obscurePassword,
+                      decoration: InputDecoration(
+                        labelText: 'Member Password',
+                        border: const OutlineInputBorder(),
+                        prefixIcon: const Icon(Icons.lock),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscurePassword ? Icons.visibility_off : Icons.visibility,
+                          ),
+                          onPressed: () {
+                            setState(() => obscurePassword = !obscurePassword);
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: confirmPasswordController,
+                      enabled: !isLoading && !otpSent,
+                      obscureText: obscureConfirmPassword,
+                      decoration: InputDecoration(
+                        labelText: 'Confirm Password',
+                        border: const OutlineInputBorder(),
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureConfirmPassword ? Icons.visibility_off : Icons.visibility,
+                          ),
+                          onPressed: () {
+                            setState(() => obscureConfirmPassword = !obscureConfirmPassword);
+                          },
+                        ),
+                      ),
+                    ),
+                    if (otpSent) ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: otpController,
+                        enabled: !isLoading,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(6),
+                        ],
+                        decoration: InputDecoration(
+                          labelText: 'Admin OTP',
+                          helperText: adminPhoneDisplay != null
+                              ? 'Sent to $adminPhoneDisplay'
+                              : 'Sent to your admin phone',
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.sms),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: isLoading
+                          ? null
+                          : (otpSent ? verifyAndAddMember : requestAdminOtp),
+                      child: isLoading
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Text(
+                              otpSent
+                                  ? 'Verify Admin OTP & Add Member'
+                                  : 'Send OTP to My Phone',
+                            ),
+                    ),
+                    if (otpSent)
+                      TextButton(
+                        onPressed: isLoading
+                            ? null
+                            : () => setState(() {
+                                  otpSent = false;
+                                  pendingTransactionId = null;
+                                  otpController.clear();
+                                }),
+                        child: const Text('Edit Details'),
+                      ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 20),
-              TextField(
-                controller: phoneController,
-                keyboardType: TextInputType.phone,
-                maxLength: 10,
-                decoration: const InputDecoration(
-                  labelText: 'Phone Number',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.phone),
+            ),
+            const SizedBox(height: 24),
+            const Text(
+              'Current Family Members',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            if (isLoadingMembers)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: CircularProgressIndicator(),
                 ),
-              ),
-              const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: isLoading ? null : addMember,
-                  child: isLoading
-                      ? const CircularProgressIndicator()
-                      : const Text('Add Member'),
+              )
+            else if (members.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Text(
+                    'No family members added yet.',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              )
+            else
+              ...members.map((member) {
+                final mName = member['name']?.toString() ?? 'Member';
+                final mPhone = member['phoneNumber']?.toString() ?? '';
+                final mStatus = member['status']?.toString() ?? 'ACTIVE';
+                final mCanManage = member['canManageDevices'] == true;
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: const CircleAvatar(child: Icon(Icons.person)),
+                          title: Text(mName),
+                          subtitle: Text('$mPhone â€¢ $mStatus'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Reset password',
+                                icon: const Icon(Icons.lock_reset),
+                                onPressed: mPhone.isEmpty
+                                    ? null
+                                    : () => _showResetPasswordDialog(mName, mPhone),
+                              ),
+                              IconButton(
+                                tooltip: 'Remove member',
+                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                                onPressed: mPhone.isEmpty ? null : () => removeMember(mPhone),
+                              ),
+                            ],
+                          ),
+                        ),
+                        SwitchListTile(
+                          dense: true,
+                          title: const Text(
+                            'Allow adding & deleting devices',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                          value: mCanManage,
+                          onChanged: mPhone.isEmpty
+                              ? null
+                              : (val) async {
+                                  try {
+                                    final encoded = Uri.encodeComponent(mPhone);
+                                    final response = await http
+                                        .patch(
+                                          Uri.parse('$baseUrl/api/v1/family/members/$encoded/permission'),
+                                          headers: {
+                                            'Authorization': 'Bearer ${widget.token}',
+                                            'Content-Type': 'application/json',
+                                          },
+                                          body: jsonEncode({'canManageDevices': val}),
+                                        )
+                                        .timeout(const Duration(seconds: 20));
+                                    if (!mounted) return;
+                                    if (response.statusCode == 200) {
+                                      _showMsg(val
+                                          ? '$mName can now manage devices.'
+                                          : 'Revoked device management for $mName.');
+                                      await fetchMembers();
+                                    } else {
+                                      _showMsg(_errorMessage(response, 'Failed to update permission.'));
+                                    }
+                                  } catch (_) {
+                                    _showMsg('Unable to connect to server.');
+                                  }
+                                },
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+          ],
         ),
       ),
     );
@@ -2887,6 +3441,8 @@ print('ADD MEMBER RESPONSE: ${response.body}');
 // DEVICE DETAILS PAGE
 class DeviceDetailsPage extends StatefulWidget {
   final Map<String, String> device;
+  final String? token;
+  final bool canManageDevices;
   final ValueChanged<Map<String, String>> onDeviceUpdated;
   final Future<Map<String, String>?> Function(String deviceId)?
       fetchDeviceFromBackend;
@@ -2895,6 +3451,8 @@ class DeviceDetailsPage extends StatefulWidget {
   const DeviceDetailsPage({
     super.key,
     required this.device,
+    this.token,
+    this.canManageDevices = true,
     required this.onDeviceUpdated,
     this.fetchDeviceFromBackend,
     this.onDeleteDevice,
@@ -2919,6 +3477,17 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
   StreamSubscription<BluetoothConnectionState>? _connectionSubscription;
   final List<StreamSubscription> _bleSubscriptions = [];
   final StringBuffer _bleIncomingBuffer = StringBuffer();
+  final ValueNotifier<bool> _bleReadyNotifier = ValueNotifier<bool>(false);
+  final Map<String, Completer<Map<String, dynamic>>> _pendingBleAcks = {};
+
+  bool get _isBleReady => isConnected && bleWriteCharacteristic != null;
+
+  void _updateBleReady() {
+    final ready = isConnected && bleWriteCharacteristic != null;
+    if (_bleReadyNotifier.value != ready) {
+      _bleReadyNotifier.value = ready;
+    }
+  }
 
   bool isConnecting = false;
   bool isConnected = false;
@@ -3038,6 +3607,14 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
     _bleSubscriptions.clear();
 
     // Cleanly disconnect from BLE peripheral on exit so other phone can connect immediately
+    for (final completer in _pendingBleAcks.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(StateError('BLE connection closed'));
+      }
+    }
+    _pendingBleAcks.clear();
+    _bleReadyNotifier.dispose();
+
     if (bleDevice != null) {
       try {
         bleDevice!.disconnect();
@@ -3149,6 +3726,7 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
       bleWriteCharacteristic = null;
       connectionStatus = isBackgroundPause ? 'Paused (Background)' : 'Disconnected';
     });
+    _updateBleReady();
   }
 
   void _listenToConnectionState(BluetoothDevice device) {
@@ -3165,6 +3743,7 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
           bleWriteCharacteristic = null;
         }
       });
+      _updateBleReady();
 
       // If connection dropped unexpectedly while on this screen, attempt auto-reconnect
       if (state == BluetoothConnectionState.disconnected &&
@@ -3498,6 +4077,7 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
             ? 'Connected & Ready'
             : 'Connected (No write characteristic)';
       });
+      _updateBleReady();
 
       if (writeChar != null) {
         final roomName = (widget.device['roomName'] ?? '').trim();
@@ -3509,13 +4089,15 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
         _showTopToast(
           title: 'Connected to $roomLabel',
           subtitle: (deviceName.isNotEmpty && deviceName != roomLabel)
-              ? '$deviceName • Ready to control'
+              ? '$deviceName â€¢ Ready to control'
               : 'Ready to control',
           icon: Icons.bluetooth_connected_rounded,
           accentColor: const Color(0xFF10B981),
           badgeText: 'LIVE',
           duration: const Duration(milliseconds: 2400),
         );
+        // Automatically sync current UTC epoch + timezone offset to the device
+        unawaited(_syncDeviceTimeOverBle());
       }
     } catch (e) {
       debugPrint('BLE connect error: $e');
@@ -3525,6 +4107,92 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
           isConnecting = false;
           connectionStatus = 'Connection failed';
         });
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>?> _sendBleJsonAndWaitAck(
+    Map<String, dynamic> payload, {
+    required String expectedRef,
+    String? expectedId,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final char = bleWriteCharacteristic;
+    if (!isConnected || char == null) {
+      return null;
+    }
+
+    final ackKey = expectedId != null && expectedId.isNotEmpty
+        ? '$expectedRef:$expectedId'
+        : expectedRef;
+
+    final existing = _pendingBleAcks.remove(ackKey);
+    if (existing != null && !existing.isCompleted) {
+      existing.completeError(StateError('Replaced by newer BLE command'));
+    }
+
+    final completer = Completer<Map<String, dynamic>>();
+    _pendingBleAcks[ackKey] = completer;
+
+    final encoded = '${jsonEncode(payload)}\n';
+    final bytes = utf8.encode(encoded);
+    const chunkSize = 180;
+
+    try {
+      debugPrint('BLE TX JSON ($expectedRef, ${bytes.length} bytes): $encoded');
+      final useWithoutResponse = !char.properties.write;
+      for (var offset = 0; offset < bytes.length; offset += chunkSize) {
+        final end =
+            (offset + chunkSize < bytes.length) ? offset + chunkSize : bytes.length;
+        await char.write(
+          bytes.sublist(offset, end),
+          withoutResponse: useWithoutResponse,
+        );
+      }
+      return await completer.future.timeout(timeout);
+    } on TimeoutException {
+      debugPrint('BLE ACK timeout waiting for $ackKey');
+      return null;
+    } catch (e) {
+      debugPrint('BLE JSON command error ($ackKey): $e');
+      return null;
+    } finally {
+      _pendingBleAcks.remove(ackKey);
+    }
+  }
+
+  Future<bool> _syncDeviceTimeOverBle() async {
+    final now = DateTime.now();
+    final epochSeconds = now.toUtc().millisecondsSinceEpoch ~/ 1000;
+    final tzOffsetMinutes = now.timeZoneOffset.inMinutes;
+    final ack = await _sendBleJsonAndWaitAck(
+      {
+        'c': 'ts',
+        'e': epochSeconds,
+        'tz': tzOffsetMinutes,
+      },
+      expectedRef: 'ts',
+      timeout: const Duration(seconds: 4),
+    );
+    return ack != null && (ack['ok'] == 1 || ack['ok'] == true);
+  }
+
+  void _resolveBleProtocolReply(Map<String, dynamic> decoded) {
+    final cmd = decoded['c']?.toString();
+    if (cmd == 'ack') {
+      final ref = decoded['ref']?.toString() ?? '';
+      final id = decoded['id']?.toString();
+      final key = (id != null && id.isNotEmpty) ? '$ref:$id' : ref;
+      final completer = _pendingBleAcks.remove(key) ?? _pendingBleAcks.remove(ref);
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(decoded);
+      }
+      return;
+    }
+    if (cmd == 'sl') {
+      final completer = _pendingBleAcks.remove('sl');
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(decoded);
       }
     }
   }
@@ -3544,7 +4212,12 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
           final dynamic decoded = jsonDecode(jsonSub);
           if (decoded is Map<String, dynamic>) {
             _bleIncomingBuffer.clear();
-            _applyDeviceHardwareJson(decoded);
+            final cmd = decoded['c']?.toString();
+            if (cmd == 'ack' || cmd == 'sl') {
+              _resolveBleProtocolReply(decoded);
+            } else {
+              _applyDeviceHardwareJson(decoded);
+            }
           }
         } catch (_) {
           // Keep buffering until complete JSON is accumulated
@@ -4220,11 +4893,12 @@ Future<void> editDeviceDetails() async {
         foregroundColor: isDark ? Colors.white : const Color(0xFF0F172A),
         elevation: 0,
         actions: [
-          IconButton(
-            tooltip: 'Delete room',
-            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-            onPressed: _confirmDelete,
-          ),
+          if (widget.canManageDevices)
+            IconButton(
+              tooltip: 'Delete room',
+              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              onPressed: _confirmDelete,
+            ),
           IconButton(
             tooltip: 'Edit device and room name',
             onPressed: editDeviceDetails,
@@ -4265,37 +4939,94 @@ Future<void> editDeviceDetails() async {
               isDark,
             ),
           
+            const SizedBox(height: 16),
+            if (!_isBleReady)
+              Container(
+                margin: const EdgeInsets.only(bottom: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.bluetooth_disabled, color: Colors.amber),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        isConnecting
+                            ? 'Connecting via BLE...'
+                            : 'Connect via BLE to control relays and manage schedules.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                      ),
+                    ),
+                    if (!isConnecting)
+                      TextButton(
+                        onPressed: () => connectToBle(isAutoConnect: false),
+                        child: const Text('Connect'),
+                      ),
+                  ],
+                ),
+              ),
+
+            Opacity(
+              opacity: _isBleReady ? 1.0 : 0.45,
+              child: Card(
+                elevation: 2,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: ListTile(
+                  enabled: _isBleReady,
+                  leading: const CircleAvatar(
+                    child: Icon(Icons.schedule),
+                  ),
+                  title: const Text(
+                    'Scheduling',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(
+                    _isBleReady
+                        ? 'Manage automatic relay ON/OFF timings'
+                        : 'Available when connected via BLE',
+                  ),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: !_isBleReady
+                      ? null
+                      : () {
+                          final deviceId = (widget.device['deviceId'] ??
+                                  widget.device['id'] ??
+                                  '')
+                              .trim();
+                          final relayCount =
+                              int.tryParse(widget.device['relay'] ?? '2') ?? 2;
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => SchedulePage(
+                                deviceId: deviceId,
+                                deviceName: widget.device['name'] ??
+                                    widget.device['device_name'] ??
+                                    'Device',
+                                relayCount: relayCount,
+                                relayNames: Map<int, String>.from(relayNames),
+                                token: widget.token,
+                                bleReadyNotifier: _bleReadyNotifier,
+                                sendBleJsonCommand: _sendBleJsonAndWaitAck,
+                                syncDeviceTime: _syncDeviceTimeOverBle,
+                              ),
+                            ),
+                          );
+                        },
+                ),
+              ),
+            ),
+
             const SizedBox(height: 24),
-
-Card(
-  elevation: 2,
-  shape: RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(16),
-  ),
-  child: ListTile(
-    leading: const CircleAvatar(
-      child: Icon(Icons.schedule),
-    ),
-    title: const Text(
-      'Scheduling',
-      style: TextStyle(fontWeight: FontWeight.bold),
-    ),
-    subtitle: const Text(
-      'Manage automatic relay ON/OFF timings',
-    ),
-    trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (context) => const SchedulePage(),
-        ),
-      );
-    },
-  ),
-),
-
-const SizedBox(height: 24),
             Text(
               'Devices',
               style: TextStyle(
@@ -4305,33 +5036,41 @@ const SizedBox(height: 24),
               ),
             ),
             const SizedBox(height: 14),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 14,
-                mainAxisSpacing: 14,
-                childAspectRatio: 1.15,
-              ),
-              itemCount: relayCount,
-              itemBuilder: (context, gridIndex) {
-                final relayNumber = gridIndex + 1;
-                final rawName = relayNames[relayNumber];
-                final rName = (rawName == null || rawName.trim().isEmpty || rawName == 'Relay $relayNumber')
-                    ? 'Device $relayNumber'
-                    : rawName;
-                final isOn = relayStates[relayNumber] ?? false;
+            AbsorbPointer(
+              absorbing: !_isBleReady,
+              child: Opacity(
+                opacity: _isBleReady ? 1.0 : 0.45,
+                child: GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: 14,
+                    mainAxisSpacing: 14,
+                    childAspectRatio: 1.15,
+                  ),
+                  itemCount: relayCount,
+                  itemBuilder: (context, gridIndex) {
+                    final relayNumber = gridIndex + 1;
+                    final rawName = relayNames[relayNumber];
+                    final rName = (rawName == null ||
+                            rawName.trim().isEmpty ||
+                            rawName == 'Relay $relayNumber')
+                        ? 'Device $relayNumber'
+                        : rawName;
+                    final isOn = relayStates[relayNumber] ?? false;
 
-                return relayBox(
-                  relayNumber: relayNumber,
-                  title: rName,
-                  isOn: isOn,
-                  onChanged: (value) => _handleRelayToggle(relayNumber, value),
-                  onRename: () => renameRelay(relayNumber: relayNumber),
-                  isDark: isDark,
-                );
-              },
+                    return relayBox(
+                      relayNumber: relayNumber,
+                      title: rName,
+                      isOn: isOn,
+                      onChanged: (value) => _handleRelayToggle(relayNumber, value),
+                      onRename: () => renameRelay(relayNumber: relayNumber),
+                      isDark: isDark,
+                    );
+                  },
+                ),
+              ),
             ),
             const SizedBox(height: 20),
           ],
@@ -4738,7 +5477,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
               ),
             ),
             subtitle: Text(
-              '$ip • Port $port',
+              '$ip â€¢ Port $port',
               style: TextStyle(
                 color: isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B),
               ),
@@ -5137,7 +5876,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
                   ),
                 ),
                 subtitle: Text(
-                  '${result.device.remoteId.str} • Signal ${result.rssi} dBm',
+                  '${result.device.remoteId.str} â€¢ Signal ${result.rssi} dBm',
                   style: TextStyle(
                     color: isDark
                         ? const Color(0xFFC7C9E8)
@@ -5224,7 +5963,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
               ),
             ),
             subtitle: Text(
-              '${device.address} • Signal ${device.rssi} dBm',
+              '${device.address} â€¢ Signal ${device.rssi} dBm',
               style: TextStyle(
                 color: isDark
                     ? const Color(0xFFC7C9E8)
@@ -5902,41 +6641,189 @@ class _TopToastBanner extends StatelessWidget {
 }
 // scheduling /
 
+typedef BleJsonCommandSender = Future<Map<String, dynamic>?> Function(
+  Map<String, dynamic> payload, {
+  required String expectedRef,
+  String? expectedId,
+  Duration timeout,
+});
+
 class SchedulePage extends StatefulWidget {
-  const SchedulePage({super.key});
+  final String deviceId;
+  final String deviceName;
+  final int relayCount;
+  final Map<int, String> relayNames;
+  final String? token;
+  final ValueNotifier<bool>? bleReadyNotifier;
+  final BleJsonCommandSender? sendBleJsonCommand;
+  final Future<bool> Function()? syncDeviceTime;
+
+  const SchedulePage({
+    super.key,
+    required this.deviceId,
+    required this.deviceName,
+    required this.relayCount,
+    this.relayNames = const {},
+    this.token,
+    this.bleReadyNotifier,
+    this.sendBleJsonCommand,
+    this.syncDeviceTime,
+  });
 
   @override
   State<SchedulePage> createState() => _SchedulePageState();
 }
 
 class _UiSchedule {
-  final String relay;
+  final String scheduleId;
+  final int relayNumber;
   final String action;
   final TimeOfDay time;
   final List<String> days;
   bool enabled;
 
   _UiSchedule({
-    required this.relay,
+    required this.scheduleId,
+    required this.relayNumber,
     required this.action,
     required this.time,
     required this.days,
     this.enabled = true,
   });
+
+  factory _UiSchedule.fromJson(Map<String, dynamic> json) {
+    final daysList = (json['days'] as List?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        <String>[];
+    return _UiSchedule(
+      scheduleId: json['scheduleId']?.toString() ?? '',
+      relayNumber: int.tryParse(json['relayNumber']?.toString() ?? '1') ?? 1,
+      action: (json['action']?.toString() ?? 'ON').toUpperCase(),
+      time: TimeOfDay(
+        hour: int.tryParse(json['hour']?.toString() ?? '18') ?? 18,
+        minute: int.tryParse(json['minute']?.toString() ?? '0') ?? 0,
+      ),
+      days: daysList,
+      enabled: json['enabled'] == true,
+    );
+  }
 }
 
 class _SchedulePageState extends State<SchedulePage> {
-  String selectedRelay = 'Relay 1';
+  int selectedRelayNumber = 1;
   String selectedAction = 'ON';
   TimeOfDay selectedTime = const TimeOfDay(hour: 18, minute: 0);
+
+  static const Map<String, int> _dayBits = {
+    'Mon': 1,
+    'Tue': 2,
+    'Wed': 4,
+    'Thu': 8,
+    'Fri': 16,
+    'Sat': 32,
+    'Sun': 64,
+  };
 
   final List<String> weekDays = [
     'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'
   ];
 
   final Set<String> selectedDays = {};
+  List<_UiSchedule> schedules = [];
+  bool isLoading = false;
+  bool isSaving = false;
 
-  final List<_UiSchedule> schedules = [];
+  bool get _hasBackend =>
+      (widget.token ?? '').isNotEmpty && widget.deviceId.isNotEmpty;
+
+  bool get _isBleReady => widget.bleReadyNotifier?.value ?? false;
+
+  int _daysToBitmask(Iterable<String> days) {
+    var mask = 0;
+    for (final day in days) {
+      mask |= _dayBits[day] ?? 0;
+    }
+    return mask;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_hasBackend) {
+      _loadSchedules();
+    }
+  }
+
+  String _relayLabel(int number) {
+    final custom = widget.relayNames[number]?.trim() ?? '';
+    if (custom.isNotEmpty && custom != 'Relay $number') {
+      return '$custom (Relay $number)';
+    }
+    return 'Relay $number';
+  }
+
+  void _showMsg(String message) {
+    if (!mounted) return;
+    TopToast.showMessage(context, message);
+  }
+
+  String _ackErrorMessage(Map<String, dynamic>? ack, String fallback) {
+    if (ack == null) {
+      return 'No confirmation from BLE device (timed out).';
+    }
+    final err = ack['err']?.toString() ?? '';
+    switch (err) {
+      case 'full':
+        return 'Device schedule memory is full.';
+      case 'bad_relay':
+        return 'Device rejected invalid relay number.';
+      case 'bad_time':
+        return 'Device rejected invalid time.';
+      case 'nvs':
+        return 'Device failed to save schedule in memory.';
+      case 'not_found':
+        return 'Schedule was not found on the device.';
+      case 'dup':
+        return 'Duplicate schedule already exists on the device.';
+      default:
+        return fallback;
+    }
+  }
+
+  Future<void> _loadSchedules() async {
+    setState(() => isLoading = true);
+    try {
+      final response = await http
+          .get(
+            Uri.parse(
+              '$baseUrl/api/v1/schedules?deviceId=${Uri.encodeComponent(widget.deviceId)}',
+            ),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['schedules'] is List) {
+          setState(() {
+            schedules = (data['schedules'] as List)
+                .whereType<Map>()
+                .map((e) => _UiSchedule.fromJson(Map<String, dynamic>.from(e)))
+                .toList();
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('Load schedules error: $e');
+      _showMsg('Unable to load schedules from server.');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
 
   Future<void> pickTime() async {
     final time = await showTimePicker(
@@ -5951,198 +6838,427 @@ class _SchedulePageState extends State<SchedulePage> {
     }
   }
 
-  void addSchedule() {
+  Future<void> addSchedule() async {
+    if (isSaving) return;
+    if (!_isBleReady || widget.sendBleJsonCommand == null) {
+      _showMsg('Connect to the device via BLE before adding a schedule.');
+      return;
+    }
     if (selectedDays.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select repeat days')),
-      );
+      _showMsg('Please select repeat days.');
+      return;
+    }
+    if (!_hasBackend) {
+      _showMsg('Sync this device with the cloud first to save schedules.');
       return;
     }
 
-    setState(() {
-      schedules.add(
-        _UiSchedule(
-          relay: selectedRelay,
-          action: selectedAction,
-          time: selectedTime,
-          days: selectedDays.toList(),
-        ),
+    // Local duplicate check for same relay, time, and overlapping days
+    final hasOverlap = schedules.any((s) =>
+        s.relayNumber == selectedRelayNumber &&
+        s.time.hour == selectedTime.hour &&
+        s.time.minute == selectedTime.minute &&
+        s.days.any((d) => selectedDays.contains(d)));
+    if (hasOverlap) {
+      _showMsg('A schedule already exists for this relay at the same time/day.');
+      return;
+    }
+
+    setState(() => isSaving = true);
+    try {
+      // 1. Sync device clock over BLE first
+      if (widget.syncDeviceTime != null) {
+        await widget.syncDeviceTime!();
+      }
+
+      // 2. Generate a shared ID so BLE device and VPS database match
+      final scheduleId = 'SCH_${uuid.v4().replaceAll('-', '').substring(0, 10)}';
+      final daysList = selectedDays.toList();
+
+      // 3. Send compact 1-relay JSON over BLE and wait for device ACK
+      final ack = await widget.sendBleJsonCommand!(
+        {
+          'c': 'sa',
+          'id': scheduleId,
+          'r': selectedRelayNumber,
+          'a': selectedAction == 'ON' ? 1 : 0,
+          'h': selectedTime.hour,
+          'm': selectedTime.minute,
+          'd': _daysToBitmask(daysList),
+          'en': 1,
+        },
+        expectedRef: 'sa',
+        expectedId: scheduleId,
+        timeout: const Duration(seconds: 5),
       );
-    });
+
+      if (!mounted) return;
+      final isConfirmed = ack != null && (ack['ok'] == 1 || ack['ok'] == true);
+      if (!isConfirmed) {
+        _showMsg(_ackErrorMessage(ack, 'Device did not confirm the schedule.'));
+        return;
+      }
+
+      // 4. ONLY save to VPS server after BLE device confirms ok == 1
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/schedules'),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'scheduleId': scheduleId,
+              'deviceId': widget.deviceId,
+              'relayNumber': selectedRelayNumber,
+              'action': selectedAction,
+              'hour': selectedTime.hour,
+              'minute': selectedTime.minute,
+              'days': daysList,
+              'enabled': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (!mounted) return;
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['schedule'] is Map) {
+          setState(() {
+            schedules.add(
+              _UiSchedule.fromJson(Map<String, dynamic>.from(data['schedule'])),
+            );
+            selectedDays.clear();
+          });
+          _showMsg('Confirmed by device & saved to cloud.');
+          return;
+        }
+      }
+      _showMsg('Saved on device, but failed to sync to cloud server.');
+    } catch (e) {
+      debugPrint('Add schedule error: $e');
+      _showMsg('Failed to send or save schedule.');
+    } finally {
+      if (mounted) setState(() => isSaving = false);
+    }
+  }
+
+  Future<void> toggleSchedule(_UiSchedule schedule, bool value) async {
+    if (!_isBleReady || widget.sendBleJsonCommand == null) {
+      _showMsg('Connect to the device via BLE to toggle schedules.');
+      return;
+    }
+    if (!_hasBackend || schedule.scheduleId.isEmpty) return;
+
+    // 1. Send toggle JSON over BLE and wait for device ACK
+    final ack = await widget.sendBleJsonCommand!(
+      {
+        'c': 'st',
+        'id': schedule.scheduleId,
+        'en': value ? 1 : 0,
+      },
+      expectedRef: 'st',
+      expectedId: schedule.scheduleId,
+      timeout: const Duration(seconds: 5),
+    );
+
+    if (!mounted) return;
+    final isConfirmed = ack != null && (ack['ok'] == 1 || ack['ok'] == true);
+    if (!isConfirmed) {
+      _showMsg(_ackErrorMessage(ack, 'Device did not confirm schedule toggle.'));
+      return;
+    }
+
+    // 2. Only update VPS server after device confirmation
+    setState(() => schedule.enabled = value);
+    try {
+      final response = await http
+          .put(
+            Uri.parse(
+              '$baseUrl/api/v1/schedules/${Uri.encodeComponent(schedule.scheduleId)}',
+            ),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'enabled': value}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (response.statusCode != 200) {
+        _showMsg('Updated on device, but failed to update cloud server.');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showMsg('Updated on device, but cloud sync failed.');
+    }
+  }
+
+  Future<void> deleteSchedule(_UiSchedule schedule, int index) async {
+    if (!_isBleReady || widget.sendBleJsonCommand == null) {
+      _showMsg('Connect to the device via BLE to delete schedules.');
+      return;
+    }
+    if (!_hasBackend || schedule.scheduleId.isEmpty) return;
+
+    // 1. Send delete JSON over BLE and wait for device ACK
+    final ack = await widget.sendBleJsonCommand!(
+      {
+        'c': 'sd',
+        'id': schedule.scheduleId,
+      },
+      expectedRef: 'sd',
+      expectedId: schedule.scheduleId,
+      timeout: const Duration(seconds: 5),
+    );
+
+    if (!mounted) return;
+    final isConfirmed = ack != null && (ack['ok'] == 1 || ack['ok'] == true);
+    if (!isConfirmed) {
+      _showMsg(_ackErrorMessage(ack, 'Device did not confirm schedule deletion.'));
+      return;
+    }
+
+    // 2. Only delete from VPS server after device confirmation
+    try {
+      final response = await http
+          .delete(
+            Uri.parse(
+              '$baseUrl/api/v1/schedules/${Uri.encodeComponent(schedule.scheduleId)}',
+            ),
+            headers: {
+              'Authorization': 'Bearer ${widget.token}',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        setState(() => schedules.removeAt(index));
+        _showMsg('Deleted from device & cloud.');
+      } else {
+        _showMsg('Deleted from device, but failed to delete from cloud.');
+      }
+    } catch (e) {
+      _showMsg('Deleted from device, but cloud sync failed.');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final totalRelays = widget.relayCount > 0 ? widget.relayCount : 1;
+    if (selectedRelayNumber > totalRelays) {
+      selectedRelayNumber = 1;
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scheduling'),
+        title: Text('Scheduling â€¢ ${widget.deviceName}'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Create Schedule',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: widget.bleReadyNotifier ?? ValueNotifier<bool>(false),
+        builder: (context, bleReady, _) {
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (!bleReady)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
                   ),
-
-                  const SizedBox(height: 20),
-
-                  DropdownButtonFormField<String>(
-                    value: selectedRelay,
-                    decoration: const InputDecoration(
-                      labelText: 'Select Relay',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: List.generate(
-                      4,
-                      (index) => DropdownMenuItem(
-                        value: 'Relay ${index + 1}',
-                        child: Text('Relay ${index + 1}'),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.bluetooth_disabled, color: Colors.amber),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'BLE disconnected. Reconnect on the previous screen to add, toggle, or delete schedules.',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              AbsorbPointer(
+                absorbing: !bleReady,
+                child: Opacity(
+                  opacity: bleReady ? 1.0 : 0.45,
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Create Schedule',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          DropdownButtonFormField<int>(
+                            value: selectedRelayNumber,
+                            decoration: const InputDecoration(
+                              labelText: 'Select Relay',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: List.generate(
+                              totalRelays,
+                              (index) {
+                                final num = index + 1;
+                                return DropdownMenuItem(
+                                  value: num,
+                                  child: Text(_relayLabel(num)),
+                                );
+                              },
+                            ),
+                            onChanged: (value) {
+                              if (value != null) {
+                                setState(() => selectedRelayNumber = value);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 16),
+                          DropdownButtonFormField<String>(
+                            value: selectedAction,
+                            decoration: const InputDecoration(
+                              labelText: 'Action',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: 'ON', child: Text('Turn ON')),
+                              DropdownMenuItem(value: 'OFF', child: Text('Turn OFF')),
+                            ],
+                            onChanged: (value) {
+                              if (value != null) {
+                                setState(() => selectedAction = value);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 16),
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.access_time),
+                            title: const Text('Schedule Time'),
+                            subtitle: Text(selectedTime.format(context)),
+                            trailing: const Icon(Icons.edit),
+                            onTap: pickTime,
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Repeat Days',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            children: weekDays.map((day) {
+                              final selected = selectedDays.contains(day);
+                              return FilterChip(
+                                label: Text(day),
+                                selected: selected,
+                                onSelected: (value) {
+                                  setState(() {
+                                    if (value) {
+                                      selectedDays.add(day);
+                                    } else {
+                                      selectedDays.remove(day);
+                                    }
+                                  });
+                                },
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 20),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: (isSaving || !bleReady) ? null : addSchedule,
+                              icon: isSaving
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.add_alarm),
+                              label: const Text('Add Schedule'),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    onChanged: (value) {
-                      if (value != null) {
-                        setState(() => selectedRelay = value);
-                      }
-                    },
                   ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Saved Schedules',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (isLoading)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: CircularProgressIndicator(),
+                  ),
+                )
+              else if (schedules.isEmpty)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('No schedules added yet'),
+                  ),
+                ),
+              ...schedules.asMap().entries.map((entry) {
+                final index = entry.key;
+                final schedule = entry.value;
 
-                  const SizedBox(height: 16),
-
-                  DropdownButtonFormField<String>(
-                    value: selectedAction,
-                    decoration: const InputDecoration(
-                      labelText: 'Action',
-                      border: OutlineInputBorder(),
+                return Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.schedule),
+                    title: Text(
+                      '${_relayLabel(schedule.relayNumber)} â€¢ ${schedule.action}',
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 'ON', child: Text('Turn ON')),
-                      DropdownMenuItem(value: 'OFF', child: Text('Turn OFF')),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) {
-                        setState(() => selectedAction = value);
-                      }
-                    },
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.access_time),
-                    title: const Text('Schedule Time'),
-                    subtitle: Text(selectedTime.format(context)),
-                    trailing: const Icon(Icons.edit),
-                    onTap: pickTime,
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  const Text(
-                    'Repeat Days',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-
-                  const SizedBox(height: 10),
-
-                  Wrap(
-                    spacing: 8,
-                    children: weekDays.map((day) {
-                      final selected = selectedDays.contains(day);
-
-                      return FilterChip(
-                        label: Text(day),
-                        selected: selected,
-                        onSelected: (value) {
-                          setState(() {
-                            if (value) {
-                              selectedDays.add(day);
-                            } else {
-                              selectedDays.remove(day);
-                            }
-                          });
-                        },
-                      );
-                    }).toList(),
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: addSchedule,
-                      icon: const Icon(Icons.add_alarm),
-                      label: const Text('Add Schedule'),
+                    subtitle: Text(
+                      '${schedule.time.format(context)}\n'
+                      '${schedule.days.join(', ')}',
+                    ),
+                    isThreeLine: true,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Switch(
+                          value: schedule.enabled,
+                          onChanged: bleReady
+                              ? (value) => toggleSchedule(schedule, value)
+                              : null,
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            Icons.delete_outline,
+                            color: bleReady ? Colors.redAccent : Colors.grey,
+                          ),
+                          onPressed: bleReady
+                              ? () => deleteSchedule(schedule, index)
+                              : null,
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          const Text(
-            'Saved Schedules',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-
-          const SizedBox(height: 10),
-
-          if (schedules.isEmpty)
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('No schedules added yet'),
-              ),
-            ),
-
-          ...schedules.asMap().entries.map((entry) {
-            final index = entry.key;
-            final schedule = entry.value;
-
-            return Card(
-              child: ListTile(
-                leading: const Icon(Icons.schedule),
-                title: Text(
-                  '${schedule.relay} • ${schedule.action}',
-                ),
-                subtitle: Text(
-                  '${schedule.time.format(context)}\n'
-                  '${schedule.days.join(', ')}',
-                ),
-                isThreeLine: true,
-                trailing: Switch(
-                  value: schedule.enabled,
-                  onChanged: (value) {
-                    setState(() {
-                      schedule.enabled = value;
-                    });
-                  },
-                ),
-                onLongPress: () {
-                  setState(() {
-                    schedules.removeAt(index);
-                  });
-                },
-              ),
-            );
-          }),
-        ],
+                );
+              }),
+            ],
+          );
+        },
       ),
     );
   }

@@ -1,0 +1,151 @@
+================================================================================
+HCM SMART HOME — BLE JSON PROTOCOL REFERENCE (1 Relay Per Schedule)
+================================================================================
+
+Transport:
+  - BLE GATT Write Characteristic (App -> Device)
+  - BLE GATT Notify Characteristic (Device -> App)
+  - Framing: Every JSON message MUST be single-line UTF-8 terminated with '\n'
+  - Chunking: App automatically chunks writes > 180 bytes (all commands are < 80 B)
+  - Timeout: App waits 5 seconds for a matching ACK reply (4 seconds for time sync)
+
+Note: Existing raw 7-byte binary relay toggle packets (starting with 0xAB)
+      remain unchanged. Firmware should route messages starting with '{' to the
+      JSON parser.
+
+--------------------------------------------------------------------------------
+1. SHARED FIELD DEFINITIONS
+--------------------------------------------------------------------------------
+  c    : Command name (string)
+           App -> Device: "ts", "sa", "st", "sd", "sl"
+           Device -> App: "ack", "sl"
+  id   : Unique schedule ID (string), generated per schedule as:
+           "SCH_" + 10 lowercase hex chars (e.g. "SCH_a1b2c3d4e5")
+         The exact same ID is stored on the ESP32 and in PostgreSQL.
+  r    : Relay number (integer, 1..relay_count, max 32)
+  a    : Action (integer: 1 = Turn ON, 0 = Turn OFF)
+  h    : Hour in 24-hour local time (integer, 0..23)
+  m    : Minute (integer, 0..59)
+  d    : Repeat days 7-bit bitmask (integer, 1..127)
+           Mon = 1
+           Tue = 2
+           Wed = 4
+           Thu = 8
+           Fri = 16
+           Sat = 32
+           Sun = 64
+         Examples:
+           Mon-Fri  = 1+2+4+8+16 = 31
+           Sat-Sun  = 32+64      = 96
+           Every day = 127
+           Only Mon = 1
+  en   : Enabled flag (integer: 1 = enabled, 0 = disabled)
+  e    : Current UTC Unix timestamp in seconds (integer)
+  tz   : Local timezone offset from UTC in minutes (integer, e.g. 330 for +05:30 IST)
+  ok   : Confirmation result (integer: 1 = success, 0 = failure)
+  ref  : Command name that this ACK is replying to ("ts", "sa", "st", "sd")
+  err  : Short failure reason code (string, included when ok = 0)
+  ids  : Array of schedule ID strings currently stored on the device
+
+--------------------------------------------------------------------------------
+2. APP -> DEVICE COMMANDS (WITH EXPECTED REPLIES)
+--------------------------------------------------------------------------------
+
+A) TIME SYNC (sent automatically on BLE connect & before adding a schedule)
+   Request  (App -> Device, ~35 bytes):
+     {"c":"ts","e":1798181589,"tz":330}\n
+
+   Reply    (Device -> App, Success):
+     {"c":"ack","ref":"ts","ok":1,"e":1798181589}\n
+
+   Reply    (Device -> App, Failure):
+     {"c":"ack","ref":"ts","ok":0,"err":"bad_time"}\n
+
+
+B) ADD / UPDATE SCHEDULE (1 relay at a time, upsert by "id")
+   Request  (App -> Device, ~73 bytes):
+     {"c":"sa","id":"SCH_a1b2c3d4e5","r":1,"a":1,"h":18,"m":30,"d":31,"en":1}\n
+
+   Reply    (Device -> App, Success):
+     {"c":"ack","ref":"sa","id":"SCH_a1b2c3d4e5","ok":1}\n
+
+   Reply    (Device -> App, Failure):
+     {"c":"ack","ref":"sa","id":"SCH_a1b2c3d4e5","ok":0,"err":"full"}\n
+
+   IMPORTANT: The app ONLY saves the schedule to the VPS PostgreSQL server
+              AFTER receiving {"c":"ack","ref":"sa","id":"...","ok":1}.
+
+
+C) TOGGLE SCHEDULE ENABLE / DISABLE
+   Request  (App -> Device, ~40 bytes):
+     {"c":"st","id":"SCH_a1b2c3d4e5","en":0}\n
+
+   Reply    (Device -> App, Success):
+     {"c":"ack","ref":"st","id":"SCH_a1b2c3d4e5","ok":1}\n
+
+   Reply    (Device -> App, Failure):
+     {"c":"ack","ref":"st","id":"SCH_a1b2c3d4e5","ok":0,"err":"not_found"}\n
+
+   IMPORTANT: The app ONLY updates the VPS server AFTER receiving ok = 1.
+
+
+D) DELETE SCHEDULE
+   Request  (App -> Device, ~34 bytes):
+     {"c":"sd","id":"SCH_a1b2c3d4e5"}\n
+
+   Reply    (Device -> App, Success):
+     {"c":"ack","ref":"sd","id":"SCH_a1b2c3d4e5","ok":1}\n
+
+   Reply    (Device -> App, Failure):
+     {"c":"ack","ref":"sd","id":"SCH_a1b2c3d4e5","ok":0,"err":"not_found"}\n
+
+   IMPORTANT: The app ONLY deletes from the VPS server AFTER receiving ok = 1.
+
+
+E) LIST STORED SCHEDULE IDs (optional sync/drift check)
+   Request  (App -> Device, ~10 bytes):
+     {"c":"sl"}\n
+
+   Reply    (Device -> App):
+     {"c":"sl","ids":["SCH_a1b2c3d4e5","SCH_9f8e7d6c5b"]}\n
+
+--------------------------------------------------------------------------------
+3. STANDARD ERROR CODES ("err" field when "ok": 0)
+--------------------------------------------------------------------------------
+  "full"       : Device schedule memory (NVS/flash) is full
+  "bad_relay"  : Relay number is out of range (must be 1..relay_count)
+  "bad_time"   : Invalid hour (0..23), minute (0..59), or epoch timestamp
+  "nvs"        : Failed to persist schedule to flash/NVS memory
+  "not_found"  : Schedule ID does not exist on the device
+  "dup"        : Duplicate schedule already exists on the device
+
+--------------------------------------------------------------------------------
+4. END-TO-END FLOW SUMMARY
+--------------------------------------------------------------------------------
+  On BLE Connect:
+    1. App enables notifications & sets bleReady = true.
+    2. App sends {"c":"ts","e":<utc_epoch>,"tz":<offset_min>} to sync clock.
+    3. Relay buttons & Scheduling card become active in the UI.
+       (When BLE is disconnected, both are dimmed/disabled.)
+
+  Adding a Schedule:
+    1. User picks relay, ON/OFF action, time, and repeat days.
+    2. App checks for local duplicates (same relay, time, overlapping days).
+    3. App sends time sync ("ts").
+    4. App generates unique ID "SCH_<10 hex>".
+    5. App sends {"c":"sa",...} over BLE and waits up to 5s for ACK.
+    6. If ok == 1 -> App sends POST /api/v1/schedules with the same scheduleId.
+       If ok == 0 or timeout -> App shows error and does NOT save to server.
+
+  Toggling / Deleting a Schedule:
+    1. App sends {"c":"st",...} or {"c":"sd",...} over BLE and waits for ACK.
+    2. If ok == 1 -> App calls PUT or DELETE /api/v1/schedules/{scheduleId}.
+       If ok == 0 or timeout -> App shows error and keeps previous state.
+
+  Device Firmware Requirements:
+    - Persist schedules in NVS / Preferences keyed by "id" (survives power cut).
+    - Upsert on "sa" so resending the same "id" updates instead of duplicating.
+    - Apply local time using epoch + timezone offset: local_epoch = e + (tz * 60).
+    - Always send a newline-terminated JSON reply over Notify for every command.
+
+================================================================================

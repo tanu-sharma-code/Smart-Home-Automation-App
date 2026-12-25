@@ -2,7 +2,15 @@
 
 A robust, full-stack Smart Home Automation platform consisting of a **cross-platform Flutter Mobile Application** (Android & iOS) and an integrated **Dart Shelf REST API Backend** powered by a persistent **SQLite Database** and **SMTP Email Service**.
 
-The system enables secure authentication (Email & Phone OTP), multi-protocol device discovery (Bluetooth Low Energy, Bluetooth Classic, and LAN Wi-Fi socket probing), centralized device management, multi-room categorization, dual-relay state switching, and multi-tier local and cloud data persistence.
+The system enables secure authentication (Email & Phone OTP), multi-protocol device discovery (Bluetooth Low Energy, Bluetooth Classic, and LAN Wi-Fi socket probing), centralized device management, multi-room categorization, dynamic relay switching, BLE-confirmed per-relay scheduling, family member access with admin OTP verification, and multi-tier local and cloud data persistence.
+
+> [!NOTE]
+> **Latest Architecture Updates (Dec 2026)**
+> - **Cloud VPS Backend (`hcm_ble_server`)**: All app API calls now target the FastAPI + PostgreSQL VPS backend via `API_BASE_URL` (default `https://ble.216.48.181.54.nip.io`). Local `familyBackendUrl` (`http://127.0.0.1:8081`) has been removed.
+> - **Owner Name & Profile Page**: Registration captures the owner's full name (`owner_name`), persisted in `homes` and `SharedPreferences` (`auth_name`). `ProfilePage` displays account details, Home ID, login method, and family management for `PHONE_OWNER`.
+> - **Family Member Access (Admin OTP Flow)**: Home owners (`PHONE_OWNER`) add family members via `AddMemberPage` using a 2-step **admin OTP verification** (`POST /api/v1/family/members/request-otp` → `POST /api/v1/family/members`), sending the OTP to the *admin's* phone (not each member). Active family members sign in directly with phone + password via `FamilyAccessPage` (`POST /api/v1/family/login`, no OTP required) and can view/control home devices.
+> - **BLE-First Per-Relay Scheduling**: `SchedulePage` is gated on live BLE connection (`isConnected && bleWriteCharacteristic != null`) alongside the relay buttons in `DeviceDetailsPage`. Schedules use a compact, newline-terminated JSON protocol with automatic UTC epoch + timezone sync (`ts`), upsert (`sa`), toggle (`st`), delete (`sd`), and device confirmation ACKs (`ack`). **Schedules are only saved/updated/deleted on the VPS server after the BLE device confirms `ok: 1`.** See **[BLE_JSON_PROTOCOL.txt](BLE_JSON_PROTOCOL.txt)** for the full specification.
+> - **App Polish**: Portrait orientation locked across Flutter, Android, and iOS; custom launcher icons generated via `flutter_launcher_icons` from `assets/icons/tib_logo.png`.
 
 ---
 
