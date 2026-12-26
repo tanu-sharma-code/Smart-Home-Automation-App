@@ -2157,7 +2157,7 @@ IconButton(
                     ),
                     child: Text(
                       _role.toUpperCase() == 'FAMILY'
-                          ? (canManageDevicesInHome ? 'FAMILY â€¢ APPROVED' : 'FAMILY')
+                          ? (canManageDevicesInHome ? 'FAMILY • APPROVED' : 'FAMILY')
                           : 'ADMIN',
                       style: const TextStyle(
                         color: Color(0xFF8B80F9),
@@ -2733,7 +2733,7 @@ class ProfilePage extends StatelessWidget {
                               color: selected ? const Color(0xFF6D4AFF) : secondaryColor,
                             ),
                             title: Text(hLabel, style: TextStyle(color: textColor)),
-                            subtitle: Text('$hId â€¢ $hRole', style: TextStyle(color: secondaryColor)),
+                            subtitle: Text('$hId • $hRole', style: TextStyle(color: secondaryColor)),
                             trailing: selected ? const Icon(Icons.check, color: Color(0xFF6D4AFF)) : null,
                             onTap: selected
                                 ? null
@@ -3078,7 +3078,7 @@ class _AddMemberPageState extends State<AddMemberPage> {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             return AlertDialog(
-              title: Text('Reset Password â€¢ $memberName'),
+              title: Text('Reset Password • $memberName'),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -3371,7 +3371,7 @@ class _AddMemberPageState extends State<AddMemberPage> {
                         ListTile(
                           leading: const CircleAvatar(child: Icon(Icons.person)),
                           title: Text(mName),
-                          subtitle: Text('$mPhone â€¢ $mStatus'),
+                          subtitle: Text('$mPhone • $mStatus'),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -4089,7 +4089,7 @@ class _DeviceDetailsPageState extends State<DeviceDetailsPage> with WidgetsBindi
         _showTopToast(
           title: 'Connected to $roomLabel',
           subtitle: (deviceName.isNotEmpty && deviceName != roomLabel)
-              ? '$deviceName â€¢ Ready to control'
+              ? '$deviceName • Ready to control'
               : 'Ready to control',
           icon: Icons.bluetooth_connected_rounded,
           accentColor: const Color(0xFF10B981),
@@ -5477,7 +5477,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
               ),
             ),
             subtitle: Text(
-              '$ip â€¢ Port $port',
+              '$ip • Port $port',
               style: TextStyle(
                 color: isDark ? const Color(0xFFC7C9E8) : const Color(0xFF64748B),
               ),
@@ -5876,7 +5876,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
                   ),
                 ),
                 subtitle: Text(
-                  '${result.device.remoteId.str} â€¢ Signal ${result.rssi} dBm',
+                  '${result.device.remoteId.str} • Signal ${result.rssi} dBm',
                   style: TextStyle(
                     color: isDark
                         ? const Color(0xFFC7C9E8)
@@ -5963,7 +5963,7 @@ class _ConfigurePageState extends State<ConfigurePage> {
               ),
             ),
             subtitle: Text(
-              '${device.address} â€¢ Signal ${device.rssi} dBm',
+              '${device.address} • Signal ${device.rssi} dBm',
               style: TextStyle(
                 color: isDark
                     ? const Color(0xFFC7C9E8)
@@ -7053,7 +7053,7 @@ class _SchedulePageState extends State<SchedulePage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Scheduling â€¢ ${widget.deviceName}'),
+        title: Text('Scheduling • ${widget.deviceName}'),
       ),
       body: ValueListenableBuilder<bool>(
         valueListenable: widget.bleReadyNotifier ?? ValueNotifier<bool>(false),
@@ -7226,7 +7226,7 @@ class _SchedulePageState extends State<SchedulePage> {
                   child: ListTile(
                     leading: const Icon(Icons.schedule),
                     title: Text(
-                      '${_relayLabel(schedule.relayNumber)} â€¢ ${schedule.action}',
+                      '${_relayLabel(schedule.relayNumber)} • ${schedule.action}',
                     ),
                     subtitle: Text(
                       '${schedule.time.format(context)}\n'
