@@ -8,6 +8,7 @@ import 'package:my_backend/database.dart';
 import 'package:my_backend/email_service.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as io;
+import 'package:http/http.dart' as http;
 
 // ==========================================
 // OTP DATA
@@ -57,6 +58,7 @@ void main() async {
   final random = Random.secure();
 
   final phoneOtps = <String, PendingOtp>{};
+  final smsTransactions = <String, String>{};
   final emailOtps = <String, PendingOtp>{};
   final sessions = <String, LoginSession>{};
   final familyPasswordTickets = <String, DateTime>{};
@@ -94,6 +96,80 @@ void main() async {
         'Content-Type': 'application/json',
       },
     );
+  }
+
+  Future<Map<String, dynamic>> sendSmsOtp(
+    String phone,
+    String action,
+  ) async {
+    final formattedPhone = phone.startsWith('+') ? phone : '+91$phone';
+    final apiAction = action == 'register' ? 'register' : 'login';
+
+    final response = await http.post(
+      Uri.parse('https://ble.216.48.181.54.nip.io/api/v1/otp/send'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'phone_number': formattedPhone,
+        'action': apiAction,
+      }),
+    ).timeout(const Duration(seconds: 20));
+
+    Map<String, dynamic> result;
+    try {
+      final decoded = jsonDecode(response.body);
+      result = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    } catch (_) {
+      result = <String, dynamic>{};
+    }
+
+    final transactionId = result['transactionId'] ?? result['transaction_id'];
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        transactionId == null ||
+        transactionId.toString().isEmpty) {
+      throw Exception(result['message']?.toString() ??
+          'SMS OTP sending failed (HTTP ${response.statusCode})');
+    }
+
+    return {...result, 'transactionId': transactionId.toString()};
+  }
+
+  Future<Map<String, dynamic>> verifySmsOtp({
+    required String phone,
+    required String otp,
+    required String transactionId,
+    required String action,
+    String? homeId,
+  }) async {
+    final formattedPhone = phone.startsWith('+') ? phone : '+91$phone';
+    final apiAction = action == 'register' ? 'register' : 'login';
+
+    final response = await http.post(
+      Uri.parse('https://ble.216.48.181.54.nip.io/api/v1/otp/verify'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'phone_number': formattedPhone,
+        'otp_code': otp,
+        'transaction_id': transactionId,
+        'action': apiAction,
+        if (homeId != null) 'home_id': homeId,
+      }),
+    ).timeout(const Duration(seconds: 20));
+
+    Map<String, dynamic> result;
+    try {
+      final decoded = jsonDecode(response.body);
+      result = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    } catch (_) {
+      result = <String, dynamic>{};
+    }
+
+    final verified = result['verified'] == true || result['success'] == true;
+    if (response.statusCode < 200 || response.statusCode >= 300 || !verified) {
+      throw Exception(result['message']?.toString() ??
+          'OTP verification failed (HTTP ${response.statusCode})');
+    }
+    return result;
   }
 
   // ==========================================
@@ -380,33 +456,32 @@ bool canViewDevices(LoginSession session) {
           });
         }
 
-        if (action == 'login' &&
-            existingHome == null) {
+        if (action == 'login' && existingHome == null) {
           return jsonResponse(404, {
             'success': false,
-            'message':
-                'Phone not registered. Please register first.',
+            'message': 'Phone not registered. Please register first.',
           });
         }
 
-       final pending = createOtp(phone, action, name);
-        phoneOtps['$action:$phone'] = pending;
+        try {
+          final smsResult = await sendSmsOtp(phone, action);
+          final otpKey = '$action:$phone';
+          phoneOtps[otpKey] = createOtp(phone, action, name);
+          smsTransactions[otpKey] = smsResult['transactionId'].toString();
 
-        print('----------------------------');
-        print('PHONE ${action.toUpperCase()}');
-        print('Phone Number: $phone');
-        print('LOCAL TEST OTP: ${pending.code}');
-        print('OTP valid for 5 minutes');
-        print('----------------------------');
-
-        return jsonResponse(200, {
-          'success': true,
-          'message':
-              'Demo OTP generated. Check backend terminal.',
-        });
+          print('SMS OTP sent: action=$action, phone=$phone');
+          return jsonResponse(200, {
+            'success': true,
+            'message': 'OTP sent successfully to your phone.',
+          });
+        } catch (error) {
+          print('SMS OTP SEND ERROR: $error');
+          return jsonResponse(502, {
+            'success': false,
+            'message': 'Could not send SMS OTP. Please try again.',
+          });
+        }
       }
-
-      // ======================================
       // PHONE OTP VERIFICATION
       // ======================================
 
@@ -452,18 +527,46 @@ bool canViewDevices(LoginSession session) {
         final entry = matching.single;
         final pending = entry.value;
 
-        final error = checkOtp(
-          pending,
-          enteredOtp,
-          action,
-          () => phoneOtps.remove(entry.key),
-        );
+        final phone = pending.identity;
+        final transactionId = smsTransactions[entry.key];
 
-        if (error != null) {
-          return error;
+        if (transactionId == null || transactionId.isEmpty) {
+          phoneOtps.remove(entry.key);
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'OTP transaction missing. Please request OTP again.',
+          });
         }
 
-        final phone = pending.identity;
+        String? invitedHomeId;
+        if (action == 'family') {
+          invitedHomeId = database.getPendingFamilyHomeIdByPhone(phone);
+          if (invitedHomeId == null) {
+            phoneOtps.remove(entry.key);
+            smsTransactions.remove(entry.key);
+            return jsonResponse(404, {
+              'success': false,
+              'message': 'Pending family invitation not found.',
+            });
+          }
+        }
+
+        try {
+          await verifySmsOtp(
+            phone: phone,
+            otp: enteredOtp,
+            transactionId: transactionId,
+            action: action,
+            homeId: invitedHomeId,
+          );
+        } catch (error) {
+          print('SMS OTP VERIFY ERROR: $error');
+          return jsonResponse(400, {
+            'success': false,
+            'message': 'OTP verification failed. Check the OTP or request a new one.',
+          });
+        }
+
         String homeId;
 
         if (action == 'login' || action == 'family') { 
@@ -506,6 +609,7 @@ bool canViewDevices(LoginSession session) {
         }
 
         phoneOtps.remove(entry.key);
+        smsTransactions.remove(entry.key);
         if (action == 'family') {
   final ticket = generateLoginToken();
 
